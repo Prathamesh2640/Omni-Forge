@@ -19,6 +19,7 @@ import pytest
 from core.models import ProgressEvent
 from modules.converters.media_suite.constants import (
     AUDIO_BITRATE_KBPS,
+    FFMPEG_TIMEOUT_SECONDS,
     LOUDNESS_TARGET_LUFS,
     MIN_VIDEO_BITRATE_KBPS,
     OUTPUT_SUBDIR,
@@ -1208,3 +1209,143 @@ class TestPipeHandling:
             logic.run_ffmpeg(["-i", "x", "y"])
 
         assert processes[0].killed is True
+
+
+# ─── Never touching existing files ────────────────────────────────────────────
+
+
+class TestExistingFilesAreSafe:
+    """FFmpeg runs with -y and failures delete the output, so neither may ever
+    be aimed at a file the user already has — including the input itself."""
+
+    #: operation -> (input name, output name that is already taken)
+    CASES = (
+        (MediaOperation.TO_MP4, "clip.mp4", "clip.mp4"),
+        (MediaOperation.COMPRESS_VIDEO, "clip.mov", "clip_compressed.mp4"),
+        (MediaOperation.EXTRACT_AUDIO, "clip.mov", "clip.mp3"),
+        (MediaOperation.NORMALIZE_AUDIO, "clip.wav", "clip_normalized.wav"),
+    )
+
+    @pytest.mark.parametrize("fails", [False, True])
+    @pytest.mark.parametrize(("operation", "source_name", "taken_name"), CASES)
+    def test_the_input_and_an_existing_output_survive(
+        self, logic: MediaSuiteLogic, out_dir: Path, available: None,
+        probed: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+        operation: MediaOperation, source_name: str, taken_name: str, fails: bool,
+    ) -> None:
+        folder = out_dir / OUTPUT_SUBDIR
+        folder.mkdir(parents=True)
+        source, taken = folder / source_name, folder / taken_name
+        taken.write_bytes(b"already here")
+        source.write_bytes(b"original")
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+
+        def spawn(command: list[str], **_k: object) -> _FakePopen:
+            Path(command[-1]).write_bytes(b"new")
+            return _FakePopen(command, returncode=int(fails), stderr_text="boom")
+
+        monkeypatch.setattr("modules.converters.media_suite.logic.subprocess.Popen", spawn)
+        params = _params(operation, [source], out_dir)
+
+        if fails:
+            with pytest.raises(FFmpegError):
+                run(logic, params)
+        else:
+            _events, result = run(logic, params)
+            (output,) = result.output_paths
+            assert output.name == f"{taken.stem} (1){taken.suffix}"
+            assert output.read_bytes() == b"new"
+            output.unlink()
+
+        assert {p.name: p.read_bytes() for p in folder.iterdir()} == before
+
+    def test_an_earlier_thumbnail_folder_is_kept(
+        self, logic: MediaSuiteLogic, video: Path, out_dir: Path, available: None,
+        captured: list[list[str]], probed: dict[str, object],
+    ) -> None:
+        params = _params(MediaOperation.THUMBNAILS, [video], out_dir)
+        _events, first = run(logic, params)
+        (first.output_paths[0] / "mine.jpg").write_bytes(b"edited")
+        _events, second = run(logic, params)
+
+        assert second.output_paths != first.output_paths
+        assert (first.output_paths[0] / "mine.jpg").read_bytes() == b"edited"
+
+
+# ─── Cancellation and time limits ─────────────────────────────────────────────
+
+
+class _SilentPopen(_FakePopen):
+    """An encode that prints nothing and only ends when killed."""
+
+    def __init__(self, command: list[str]) -> None:
+        super().__init__(command)
+        self._dead = threading.Event()
+        self.started = threading.Event()
+        self.stdout = self._lines()
+
+    def _lines(self) -> Iterator[str]:
+        self.started.set()
+        if not self._dead.wait(10):
+            raise AssertionError("the encode was never killed")
+        yield from ()
+
+    def kill(self) -> None:
+        super().kill()
+        self.returncode = 1
+        self._dead.set()
+
+
+class TestStoppingAnEncode:
+    def test_a_silent_encode_still_times_out(
+        self, logic: MediaSuiteLogic, available: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "modules.converters.media_suite.logic.FFMPEG_TIMEOUT_SECONDS", 0.1
+        )
+        monkeypatch.setattr(
+            "modules.converters.media_suite.logic.subprocess.Popen",
+            lambda command, **_k: _SilentPopen(command),
+        )
+        with pytest.raises(FFmpegError, match="exceeded"):
+            logic.run_ffmpeg(["-i", "x", "y"])
+
+    async def test_cancel_kills_ffmpeg_and_cleans_up(
+        self, logic: MediaSuiteLogic, video: Path, out_dir: Path, available: None,
+        probed: dict[str, object], monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        processes: list[_SilentPopen] = []
+
+        def spawn(command: list[str], **_k: object) -> _SilentPopen:
+            Path(command[-1]).write_bytes(b"half")
+            processes.append(_SilentPopen(command))
+            return processes[-1]
+
+        monkeypatch.setattr("modules.converters.media_suite.logic.subprocess.Popen", spawn)
+        running = asyncio.create_task(
+            logic._on_execute(_params(MediaOperation.TO_MP4, [video, video], out_dir))
+        )
+        while not (processes and processes[0].started.is_set()):
+            await asyncio.sleep(0.01)
+        await logic._on_cancel(None)
+        await running
+
+        assert len(processes) == 1  # the second file never started
+        assert processes[0].killed is True
+        assert list((out_dir / OUTPUT_SUBDIR).iterdir()) == []
+
+    async def test_the_run_is_allowed_ffmpegs_own_time_limit(
+        self, logic: MediaSuiteLogic, video: Path, out_dir: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The sandbox's 300s default used to end every longer encode."""
+        seen: list[float] = []
+
+        async def consume(generator: object, _publish: object, timeout: float) -> None:
+            await generator.aclose()  # type: ignore[attr-defined]
+            seen.append(timeout)
+
+        monkeypatch.setattr(logic._execution, "consume", consume)
+        await logic._on_execute(_params(MediaOperation.TO_MP4, [video, video], out_dir))
+
+        assert seen == [2 * FFMPEG_TIMEOUT_SECONDS]

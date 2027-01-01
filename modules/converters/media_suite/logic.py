@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import threading
 import time
+import uuid
 from collections.abc import AsyncIterator, Callable
 from functools import partial
 from pathlib import Path
@@ -26,7 +27,13 @@ from typing import Any
 from core.event_bus import event_bus
 from core.logger import get_logger
 from core.models import ProgressEvent
-from core.sandbox import SandboxTask, run_reporting_progress
+from core.sandbox import (
+    OperationStoppedError,
+    SandboxTask,
+    raise_if_stopped,
+    run_reporting_progress,
+    stop_event,
+)
 from modules.converters.media_suite.constants import (
     AUDIO_BITRATE_KBPS,
     BITS_PER_KILOBIT,
@@ -40,6 +47,7 @@ from modules.converters.media_suite.constants import (
     EVENT_EXECUTE,
     EVENT_PROGRESS,
     FFMPEG_BINARY,
+    FFMPEG_STOP_POLL_SECONDS,
     FFMPEG_TIMEOUT_SECONDS,
     FFPROBE_BINARY,
     LOUDNESS_RANGE_LU,
@@ -66,7 +74,7 @@ from modules.converters.media_suite.models import (
     MediaResult,
     SizePreset,
 )
-from shared.constants import DEFAULT_EXECUTION_TIMEOUT_SECONDS
+from shared.file_utils import safe_move
 from shared.platform_info import is_windows
 from shared.validators import validate_write_target
 
@@ -208,7 +216,7 @@ class MediaSuiteLogic:
         the UI, so the execute handler can stay quiet about a deliberate
         user action (RFC 0003).
         """
-        if self._execution.request_cancel():
+        if await self._execution.cancel():
             logger.info("media_suite.cancel_requested")
             await event_bus.publish(EVENT_CANCELLED, None)
 
@@ -223,20 +231,24 @@ class MediaSuiteLogic:
             return
 
         self._last_result = None
+        # Every file may use the full FFmpeg allowance; the 300s default would
+        # stop ordinary encodes long before FFmpeg's own limit.
+        timeout = FFMPEG_TIMEOUT_SECONDS * max(1, len(payload.input_paths))
         try:
             # Rule B-02 — bounded and cancellable. Iterating the generator here
             # directly meant the sandbox's timeout applied to nothing (RFC 0003).
             await self._execution.consume(
                 self.execute(payload),
                 lambda event: event_bus.publish(EVENT_PROGRESS, event),
+                timeout=timeout,
             )
             if self._last_result is not None:
                 await event_bus.publish(EVENT_DONE, self._last_result)
         except TimeoutError:
-            logger.warning("media_suite.timeout — after %ds", DEFAULT_EXECUTION_TIMEOUT_SECONDS)
+            logger.warning("media_suite.timeout — after %ds", timeout)
             await event_bus.publish(
                 EVENT_ERROR,
-                f"The operation exceeded {DEFAULT_EXECUTION_TIMEOUT_SECONDS}s and was stopped.",
+                f"The operation exceeded {timeout}s and was stopped.",
             )
         except asyncio.CancelledError:
             # This handler task is itself the cancellation target and the cancel
@@ -386,8 +398,9 @@ class MediaSuiteLogic:
             ]
 
         audio = ["-c:a", "aac", "-b:a", f"{AUDIO_BITRATE_KBPS}k"] if info.has_audio else ["-an"]
-        self.run_ffmpeg(
-            ["-i", str(source), *arguments, *audio, str(target)],
+        target = self._encode(
+            ["-i", str(source), *arguments, *audio],
+            target,
             info.duration_seconds,
             report,
         )
@@ -412,9 +425,9 @@ class MediaSuiteLogic:
             return [], [f"{source.name} has no audio track — nothing to extract."]
 
         target = output_dir / f"{source.stem}.mp3"
-        self.run_ffmpeg(
-            ["-i", str(source), "-vn", "-c:a", "libmp3lame", "-b:a", MP3_BITRATE,
-             str(target)],
+        target = self._encode(
+            ["-i", str(source), "-vn", "-c:a", "libmp3lame", "-b:a", MP3_BITRATE],
+            target,
             info.duration_seconds,
             report,
         )
@@ -431,9 +444,10 @@ class MediaSuiteLogic:
         target = output_dir / f"{source.stem}.mp4"
         info = self.probe(source)
         audio = ["-c:a", "aac", "-b:a", f"{AUDIO_BITRATE_KBPS}k"] if info.has_audio else ["-an"]
-        self.run_ffmpeg(
+        target = self._encode(
             ["-i", str(source), "-c:v", "libx264", "-preset", X264_PRESET,
-             "-crf", str(X264_CRF), *audio, "-movflags", "+faststart", str(target)],
+             "-crf", str(X264_CRF), *audio, "-movflags", "+faststart"],
+            target,
             info.duration_seconds,
             report,
         )
@@ -448,10 +462,8 @@ class MediaSuiteLogic:
     ) -> tuple[list[Path], list[str]]:
         """Extract stills spread evenly across a video."""
         folder = output_dir / THUMBNAIL_DIR_TEMPLATE.format(stem=source.stem)
-        folder.mkdir(parents=True, exist_ok=True)
 
         info = self.probe(source)
-        pattern = folder / THUMBNAIL_FILENAME_TEMPLATE.format(stem=source.stem)
         notes: list[str] = []
 
         if info.duration_seconds > 0:
@@ -465,10 +477,12 @@ class MediaSuiteLogic:
             )
             video_filter = f"scale={THUMBNAIL_WIDTH_PX}:-2"
 
-        self.run_ffmpeg(
+        folder = self._encode(
             ["-i", str(source), "-vf", video_filter,
              "-frames:v", str(params.thumbnail_count),
-             "-fps_mode", "vfr", str(pattern)]
+             "-fps_mode", "vfr"],
+            folder,
+            pattern=THUMBNAIL_FILENAME_TEMPLATE.format(stem=source.stem),
         )
         return [folder], notes
 
@@ -491,14 +505,56 @@ class MediaSuiteLogic:
             f":LRA={LOUDNESS_RANGE_LU}"
         )
         info = self.probe(source)
-        self.run_ffmpeg(
-            ["-i", str(source), "-af", loudnorm, str(target)],
+        target = self._encode(
+            ["-i", str(source), "-af", loudnorm],
+            target,
             info.duration_seconds,
             report,
         )
         return [target], []
 
     # ─── FFmpeg plumbing ──────────────────────────────────────────────────────
+
+    def _encode(
+        self,
+        arguments: list[str],
+        target: Path,
+        duration_seconds: float = 0.0,
+        report: ProgressCallback | None = None,
+        pattern: str | None = None,
+    ) -> Path:
+        """Run FFmpeg into a private folder, then move the result to *target*.
+
+        FFmpeg runs with ``-y`` and a failed encode deletes its output, so it
+        is never pointed at a path the user may already have a file at — which
+        can even be the input itself, when that came from this output folder.
+        An existing *target* is kept and the new file gets a ``(n)`` suffix.
+
+        Args:
+            arguments: FFmpeg arguments, without the output path.
+            target: The desired output file, or folder when *pattern* is given.
+            duration_seconds: Clip length, for progress.
+            report: Called with 0-100 as the encode advances.
+            pattern: Numbered filename pattern, for outputs that are a folder
+                of images.
+
+        Returns:
+            Where the finished output was actually placed.
+
+        Raises:
+            FFmpegError: When the encode fails. Nothing is left behind.
+        """
+        staging = target.parent / f".partial-{uuid.uuid4().hex}"
+        staging.mkdir(parents=True)
+        try:
+            staged = output = staging / target.name
+            if pattern is not None:
+                staged.mkdir()
+                output = staged / pattern
+            self.run_ffmpeg([*arguments, str(output)], duration_seconds, report)
+            return safe_move(staged, target)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
 
     def run_ffmpeg(
         self,
@@ -531,7 +587,9 @@ class MediaSuiteLogic:
 
         Raises:
             FFmpegError: When FFmpeg is missing, fails, or exceeds its timeout.
+            OperationStoppedError: When the operation was cancelled.
         """
+        raise_if_stopped()
         binary = find_binary(FFMPEG_BINARY)
         if binary is None:
             raise FFmpegError("FFmpeg is not available.")
@@ -565,6 +623,9 @@ class MediaSuiteLogic:
             raise FFmpegError(
                 f"FFmpeg exceeded {FFMPEG_TIMEOUT_SECONDS}s and was stopped."
             ) from exc
+        except OperationStoppedError:
+            _discard_partial_output(output)
+            raise
         except OSError as exc:
             raise FFmpegError(f"FFmpeg could not be started: {exc}") from exc
 
@@ -604,19 +665,26 @@ class MediaSuiteLogic:
 
         Raises:
             subprocess.TimeoutExpired: When the encode outlives its budget.
+            OperationStoppedError: When the operation was cancelled.
         """
         deadline = time.monotonic() + FFMPEG_TIMEOUT_SECONDS
         captured: list[str] = []
         drain = self._start_stderr_drain(process, captured)
+        stop = stop_event()
+        finished = threading.Event()
+
+        def _enforce_limits() -> None:
+            """Kill FFmpeg on cancel or timeout, even while it prints nothing."""
+            while not finished.wait(FFMPEG_STOP_POLL_SECONDS):
+                if stop.is_set() or time.monotonic() > deadline:
+                    process.kill()
+                    return
+
+        threading.Thread(target=_enforce_limits, daemon=True, name="ffmpeg-limits").start()
 
         try:
             if process.stdout is not None:
                 for line in process.stdout:
-                    if time.monotonic() > deadline:
-                        process.kill()
-                        raise subprocess.TimeoutExpired(
-                            process.args, FFMPEG_TIMEOUT_SECONDS
-                        )
                     if report is None or duration_seconds <= 0:
                         continue
                     micros = _parse_out_time_us(line)
@@ -630,7 +698,11 @@ class MediaSuiteLogic:
                         )
                     )
             process.wait(timeout=max(1.0, deadline - time.monotonic()))
+            raise_if_stopped()
+            if time.monotonic() > deadline:
+                raise subprocess.TimeoutExpired(process.args, FFMPEG_TIMEOUT_SECONDS)
         finally:
+            finished.set()
             # The child is gone (exited or killed) by every path that reaches
             # here, so its stderr is at EOF and the drain finishes promptly.
             if drain is not None:
