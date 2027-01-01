@@ -307,6 +307,11 @@ class TestRename:
                 raise OSError("locked by another process")
             return real_rename(self, target)
 
+        def no_hard_links(*_a: object) -> None:
+            raise OSError(errno.EPERM, "hard links not supported")
+
+        # POSIX renames through a hard link first; send it down the same path.
+        monkeypatch.setattr(os, "link", no_hard_links)
         monkeypatch.setattr(Path, "rename", flaky)
         result = logic.rename(_params(project))
 
