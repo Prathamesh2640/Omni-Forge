@@ -72,11 +72,11 @@ Get-FileHash dist\installer\OmniForge-Setup-<ver>.exe -Algorithm SHA256
 ## 5. Publish to your site
 
 1. Upload the **signed installer** to your host.
-2. Edit `web/download.html` — replace `DOWNLOAD_URL`, `SHA256`, `SOURCE_URL`,
+2. Edit `web/download.html` — replace `DOWNLOAD_URL`, `SHA256`,
    `VERSION` — and upload it.
 3. **Publish the source (AGPL requirement).** Anyone who receives the build is
    entitled to its complete corresponding source. Push this repository to a public
-   Git host (or host a source tarball) and point `SOURCE_URL` at it. This is not
+   Git host (or host a source tarball) and update the source link if it moves. This is not
    optional under the AGPL.
 4. Tag the release so it is reproducible:
 

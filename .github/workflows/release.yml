@@ -32,6 +32,7 @@ jobs:
       - run: python -m ruff check .
       - run: python -m mypy --strict .
       - run: python -m pytest -q
+        if: ${{ !cancelled() }} # report test failures even when types fail
 
   # Separate from verify so the bundle never picks up development packages.
   build-windows:
