@@ -2,13 +2,16 @@
 # Python >= 3.11 required
 # Install: pip install -r requirements.txt
 #
+# Upper bounds mark the major versions V1 was tested against; a release build
+# installs fresh, so without them it would ship untested major upgrades.
+#
 # V1 = "Offline Developer File Toolkit": Converters + Extractors only. Only
 # packages a shipped V1 module (or the core/shared kernel) actually imports live
 # here. Dependencies for the parked V2 (System) and V3 (Security) tiers, and for
 # deferred V1 converter features, are in requirements-optional.txt.
 
 # ─── Core Framework ───────────────────────────────────────────────────────────
-nicegui>=2.5.0
+nicegui>=3.14.0,<4
 uvicorn>=0.32.0
 pydantic>=2.9.0
 # Backs NiceGUI's native=True desktop window. On Windows it renders through
@@ -25,12 +28,12 @@ tinydb>=4.8.0
 psutil>=6.1.0
 
 # ─── PDF Suite ────────────────────────────────────────────────────────────────
-PyMuPDF>=1.25.0
+PyMuPDF>=1.25.0,<2
 pdf2docx>=0.5.8
 reportlab>=4.2.0
 
 # ─── Imaging (image_suite) ────────────────────────────────────────────────────
-Pillow>=11.0.0
+Pillow>=11.0.0,<13
 pillow-heif>=0.16.0
 # SVG rasterisation. cairosvg replaced by svglib+reportlab (no libcairo system
 # dependency on Windows); the PDF it produces is rendered to PNG by PyMuPDF.
@@ -51,7 +54,7 @@ openpyxl>=3.1.5
 # install for it. Dependency guidance is shown in-app when it is absent (B-06).
 
 # ─── File Utilities (file_filter, duplicate_finder, bulk_renamer) ─────────────
-xxhash>=3.5.0
+xxhash>=3.5.0,<4
 pathspec>=0.12.0
 
 # ─── LLM Context Packager (llm_packager — the V1 flagship) ────────────────────

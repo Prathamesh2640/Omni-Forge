@@ -53,6 +53,7 @@ from shared.ui_components import (
     choose_directory,
     module_header,
     output_file_actions,
+    section_title,
 )
 
 logger = get_logger(__name__)
@@ -142,12 +143,9 @@ class LLMPackagerUI:
         """Render the configuration form card."""
         with ui.card().style(
             f"background: {COLOR_CARD_BG}; border: 1px solid {COLOR_BORDER};"
-            " border-radius: 10px; padding: 22px; width: 100%;"
+            " border-radius: var(--of-radius-container); padding: 22px; width: 100%;"
         ).props("flat"):
-            ui.label("Configuration").style(
-                f"color: {COLOR_TEXT_MUTED}; font-size: 11px; font-weight: 700;"
-                " text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px;"
-            )
+            section_title("Configuration")
 
             # Source directory
             with ui.row().style("align-items: center; gap: 8px; width: 100%;"):
@@ -156,14 +154,14 @@ class LLMPackagerUI:
                     value=self._source_dir,
                     placeholder="/path/to/your/project",
                     on_change=lambda e: setattr(self, "_source_dir", e.value),
-                ).style("flex: 1;").props("outlined dense dark")
+                ).style("flex: 1;").props("outlined dense")
 
                 ui.button(
                     "Browse",
                     on_click=self._on_browse_click,
                 ).props("no-caps flat dense").style(
                     f"color: {COLOR_TEXT_MUTED}; border: 1px solid {COLOR_BORDER};"
-                    " border-radius: 6px;"
+                    " border-radius: var(--of-radius-element);"
                 )
 
             # Extensions
@@ -172,7 +170,7 @@ class LLMPackagerUI:
                 value=self._extensions_str,
                 placeholder=".py, .ts, .js, .md",
                 on_change=lambda e: setattr(self, "_extensions_str", e.value),
-            ).style("width: 100%; margin-top: 12px;").props("outlined dense dark")
+            ).style("width: 100%; margin-top: 12px;").props("outlined dense")
 
             # Exclude patterns
             with ui.column().style("gap: 4px; width: 100%; margin-top: 12px;"):
@@ -183,8 +181,8 @@ class LLMPackagerUI:
                     value=self._excludes_str,
                     on_change=lambda e: setattr(self, "_excludes_str", e.value),
                 ).style(
-                    "width: 100%; font-family: monospace; font-size: 12px; height: 100px;"
-                ).props("outlined dense dark")
+                    "width: 100%; font-family: var(--of-font-code); font-size: 12px;"
+                ).props("outlined dense")
 
             # Token model
             model_options = dict(TOKEN_MODELS.items())
@@ -193,7 +191,7 @@ class LLMPackagerUI:
                 value=self._token_model,
                 label="Token Counting Model",
                 on_change=lambda e: setattr(self, "_token_model", e.value),
-            ).style("width: 100%; margin-top: 12px;").props("outlined dense dark")
+            ).style("width: 100%; margin-top: 12px;").props("outlined dense")
 
             # Output shaping
             with ui.row().style(
@@ -217,11 +215,11 @@ class LLMPackagerUI:
             # Pack button
             with ui.row().style("justify-content: flex-end; margin-top: 16px;"):
                 self._pack_btn = ui.button(
-                    "⚡  Pack & Export",
+                    "Pack & Export",
                     on_click=self._on_pack_click,
                 ).props("no-caps").style(
-                    f"background: {COLOR_PRIMARY}; color: white; font-weight: 600;"
-                    " padding: 8px 24px; border-radius: 6px;"
+                    f"background: {COLOR_PRIMARY}; color: var(--of-on-primary); font-weight: 600;"
+                    " padding: 8px 24px; border-radius: var(--of-radius-element);"
                 )
 
     def _render_progress_section(self) -> None:
@@ -233,10 +231,10 @@ class LLMPackagerUI:
         """Render the result card (hidden until first successful run)."""
         with ui.card().style(
             f"background: {COLOR_CARD_BG}; border: 1px solid {COLOR_BORDER};"
-            " border-radius: 10px; padding: 18px 22px; width: 100%;"
+            " border-radius: var(--of-radius-container); padding: 18px 22px; width: 100%;"
         ).props("flat") as self._result_card:
             ui.label("Result will appear here after packaging.").style(
-                f"color: {COLOR_TEXT_DIM}; font-size: 13px;"
+                f"color: {COLOR_TEXT_DIM}; font-size: 14px;"
             )
 
     # ─── EventBus handlers ────────────────────────────────────────────────────
@@ -250,7 +248,7 @@ class LLMPackagerUI:
         self._is_running = False
         self._progress.reset("Cancelled.")
         if self._pack_btn:
-            self._pack_btn.set_text("⚡  Pack & Export")
+            self._pack_btn.set_text("Pack & Export")
 
     async def _on_progress(self, payload: Any) -> None:
         """Update progress bar and status label on each ProgressEvent.
@@ -276,7 +274,7 @@ class LLMPackagerUI:
             return
 
         if self._pack_btn:
-            self._pack_btn.set_text("⚡  Pack & Export")
+            self._pack_btn.set_text("Pack & Export")
             self._pack_btn.props(add="no-caps")
         self._is_running = False
 
@@ -295,7 +293,7 @@ class LLMPackagerUI:
         self._progress.reset("Failed.")
         self._errors.show("Packaging could not be completed.", error_msg)
         if self._pack_btn:
-            self._pack_btn.set_text("⚡  Pack & Export")
+            self._pack_btn.set_text("Pack & Export")
         self._is_running = False
         logger.error("llm_packager.ui.error — %s", error_msg)
 
@@ -378,14 +376,14 @@ class LLMPackagerUI:
             return
 
         ui.label("Packaging Complete").style(
-            f"color: {COLOR_POSITIVE}; font-size: 16px; font-weight: 700; margin-bottom: 12px;"
+            f"color: {COLOR_POSITIVE}; font-size: 17px; font-weight: 600; margin-bottom: 12px;"
         )
 
         approximate = result.token_count_is_approximate
         with ui.grid(columns=3).style("gap: 16px; width: 100%;"):
-            self._stat_chip("📄 Files", str(result.file_count))
+            self._stat_chip("Files", str(result.file_count))
             self._stat_chip(
-                "🔢 Tokens (estimated)" if approximate else "🔢 Tokens",
+                "Tokens (estimated)" if approximate else "Tokens",
                 f"{'≈' if approximate else ''}{result.token_count:,}",
             )
             self._stat_chip(
@@ -398,11 +396,11 @@ class LLMPackagerUI:
             ui.label(
                 "Estimated from character count — no tiktoken vocabulary is cached"
                 " locally, and OmniForge will not download one."
-            ).style(f"color: {COLOR_WARNING}; font-size: 11px; margin-top: 8px;")
+            ).style(f"color: {COLOR_WARNING}; font-size: 12px; margin-top: 8px;")
 
         for note in result.warnings:
-            ui.label(f"⚠ {note}").style(
-                f"color: {COLOR_WARNING}; font-size: 11px; margin-top: 6px;"
+            ui.label(note).style(
+                f"color: {COLOR_WARNING}; font-size: 12px; margin-top: 6px;"
             )
 
         for path in result.output_paths or [result.output_path]:
@@ -418,7 +416,7 @@ class LLMPackagerUI:
         """
         with ui.card().style(
             f"background: {COLOR_OVERLAY}; border: 1px solid {COLOR_BORDER};"
-            " border-radius: 8px; padding: 12px 16px; text-align: center;"
+            " border-radius: var(--of-radius-container); padding: 12px 16px; text-align: center;"
         ).props("flat"):
-            ui.label(value).style(f"color: {color}; font-size: 22px; font-weight: 700;")
-            ui.label(label).style(f"color: {COLOR_TEXT_DIM}; font-size: 11px;")
+            ui.label(value).style(f"color: {color}; font-size: 22px; font-weight: 600;")
+            ui.label(label).style(f"color: {COLOR_TEXT_DIM}; font-size: 12px;")

@@ -29,7 +29,12 @@ from typing import Final
 from core.base_module import BaseModule
 from core.event_bus import event_bus
 from core.logger import get_logger
-from core.models import ModuleDegradedEvent, ModuleLoadedEvent, ModuleMetadata
+from core.models import (
+    DegradedModule,
+    ModuleDegradedEvent,
+    ModuleLoadedEvent,
+    ModuleMetadata,
+)
 from shared.constants import APP_ROOT, SHIPPED_TIERS, VALID_TIERS
 
 logger = get_logger(__name__)
@@ -55,6 +60,7 @@ class _Registry:
     def __init__(self) -> None:
         self._modules: dict[str, BaseModule] = {}
         self._degraded: dict[str, str] = {}  # module_id → reason
+        self._degraded_meta: dict[str, DegradedModule] = {}  # module_id → detail
         self._metadata: dict[str, ModuleMetadata] = {}
         self._load_lock: asyncio.Lock | None = None
 
@@ -123,10 +129,22 @@ class _Registry:
             manifest_path: Absolute path to ``manifest.json``.
         """
         module_id = "<unknown>"
+        # Seeded before the try so the degrade path below can still name and
+        # place the module even when a later step fails (RFC 0008). They are
+        # filled in the instant the manifest is parsed.
+        name = ""
+        pillar = ""
+        external_binaries: list[str] = []
         try:
             raw = manifest_path.read_text(encoding="utf-8")
             manifest: dict[str, object] = json.loads(raw)
             module_id = str(manifest.get("id", "unknown"))
+            name = str(manifest.get("name", "")) or module_id
+            pillar = str(manifest.get("pillar", ""))
+            raw_bins = manifest.get("external_binaries", [])
+            external_binaries = (
+                [str(b) for b in raw_bins] if isinstance(raw_bins, list) else []
+            )
 
             # Schema validation
             missing = _REQUIRED_MANIFEST_KEYS - manifest.keys()
@@ -202,6 +220,13 @@ class _Registry:
         except Exception as exc:
             reason = str(exc)
             self._degraded[module_id] = reason
+            self._degraded_meta[module_id] = DegradedModule(
+                module_id=module_id,
+                name=name or module_id,
+                pillar=pillar,
+                reason=reason,
+                external_binaries=external_binaries,
+            )
             logger.error(
                 "registry.degraded — module=%s reason=%s",
                 module_id,
@@ -248,6 +273,18 @@ class _Registry:
             Dict of module_id → reason string.
         """
         return dict(self._degraded)
+
+    def degraded_detail(self) -> list[DegradedModule]:
+        """Return degraded modules with the metadata needed to render them.
+
+        Unlike :meth:`degraded_modules`, each entry carries the module's name,
+        pillar and declared external binaries, so the shell can place it under
+        its pillar (disabled) and drive an install guide (RFC 0008).
+
+        Returns:
+            List of :class:`~core.models.DegradedModule`, ordered by discovery.
+        """
+        return list(self._degraded_meta.values())
 
     async def unload_all(self) -> None:
         """Call ``on_unload()`` on every loaded module.

@@ -10,11 +10,13 @@ Coverage targets (rule D-02 -- 100% branch coverage on logic.py):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+import tiktoken
 
 from modules.extractors.llm_packager.constants import (
     APPROX_CHARS_PER_TOKEN,
@@ -163,7 +165,8 @@ def test_count_tokens_fallback_on_bad_model(
     with patch("tiktoken.get_encoding", side_effect=_side_effect):
         count, approximate = logic._count_tokens("hello world", "nonexistent_model_xyz")
     assert count == 4
-    assert approximate is False
+    # Counted with a different vocabulary than the one asked for.
+    assert approximate is True
 
 
 # ─── Tests: offline token counting (rule C-01) ────────────────────────────────
@@ -195,6 +198,49 @@ def test_estimate_used_when_every_encoding_fails(
 
     assert approximate is True
     assert count == 200 // APPROX_CHARS_PER_TOKEN
+
+
+@pytest.mark.parametrize("cached_blob", ["another-encodings-blob", "corrupt-own-blob"])
+def test_partial_or_corrupt_cache_never_reaches_the_network(
+    logic: LLMPackagerLogic,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cached_blob: str,
+) -> None:
+    """A cache holding the wrong or a damaged blob must not trigger a download.
+
+    Uses the real tiktoken loader: only the HTTP layer is replaced.
+    """
+    import tiktoken.registry
+
+    if cached_blob == "corrupt-own-blob":
+        url = "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken"
+        cached_blob = hashlib.sha1(url.encode()).hexdigest()
+    (tmp_path / cached_blob).write_bytes(b"junk")
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(tiktoken.registry, "ENCODINGS", {})
+
+    with patch("requests.get", side_effect=OSError("network used")) as http_get:
+        count, approximate = logic._count_tokens("x" * 400, "o200k_base")
+
+    http_get.assert_not_called()
+    assert (count, approximate) == (400 // APPROX_CHARS_PER_TOKEN, True)
+
+
+def test_special_token_text_in_a_source_file_is_counted(
+    logic: LLMPackagerLogic, vocabulary_present: Any
+) -> None:
+    """Source code mentioning ``<|endoftext|>`` must not abort the run."""
+    encoding = tiktoken.Encoding(
+        name="bytes_only",
+        pat_str=r"[\s\S]",
+        mergeable_ranks={bytes([value]): value for value in range(256)},
+        special_tokens={"<|endoftext|>": 256},
+    )
+    with patch("tiktoken.get_encoding", return_value=encoding):
+        count, approximate = logic._count_tokens("<|endoftext|>", "o200k_base")
+
+    assert (count, approximate) == (len("<|endoftext|>"), False)
 
 
 def test_result_flags_an_approximate_count(
@@ -345,7 +391,10 @@ async def test_execute_skips_large_files(
 
 @pytest.mark.asyncio()
 async def test_execute_records_real_run_statistics(
-    logic: LLMPackagerLogic, temp_project: Path, tmp_path: Path
+    logic: LLMPackagerLogic,
+    temp_project: Path,
+    tmp_path: Path,
+    vocabulary_present: Any,
 ) -> None:
     """The result must carry real counts, not placeholder zeros."""
     params = PackageParams(
@@ -397,7 +446,10 @@ async def test_execute_counts_skipped_files(
 
 @pytest.mark.asyncio()
 async def test_result_is_published_on_the_event_bus(
-    logic: LLMPackagerLogic, temp_project: Path, tmp_path: Path
+    logic: LLMPackagerLogic,
+    temp_project: Path,
+    tmp_path: Path,
+    vocabulary_present: Any,
 ) -> None:
     """The UI learns the run statistics only through the done event."""
     from core.event_bus import event_bus

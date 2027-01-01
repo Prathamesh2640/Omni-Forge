@@ -183,7 +183,7 @@ class DocumentSuiteUI:
                     'With this on, {"user": {"city": "Pune"}} becomes a '
                     '"user.city" column. With it off, nested values are kept '
                     "as JSON text in one cell."
-                ).style(f"color: {COLOR_TEXT_DIM}; font-size: 11px;")
+                ).style(f"color: {COLOR_TEXT_DIM}; font-size: 12px;")
             elif self._conversion is Conversion.CSV_TO_JSON:
                 ui.checkbox(
                     "Infer numbers, booleans and nulls from text",
@@ -193,11 +193,11 @@ class DocumentSuiteUI:
                 ui.label(
                     'With this off every value stays a string, so "007" is '
                     "preserved rather than becoming 7."
-                ).style(f"color: {COLOR_TEXT_DIM}; font-size: 11px;")
+                ).style(f"color: {COLOR_TEXT_DIM}; font-size: 12px;")
             else:
                 ui.label(
                     f"Accepts: {', '.join(INPUT_EXTENSIONS[self._conversion])}"
-                ).style(f"color: {COLOR_TEXT_DIM}; font-size: 11px;")
+                ).style(f"color: {COLOR_TEXT_DIM}; font-size: 12px;")
 
     def _render_files_card(self) -> None:
         """Render the input file list and its controls."""
@@ -226,8 +226,8 @@ class DocumentSuiteUI:
                 self._run_btn = ui.button("Convert", on_click=self._on_run_click).props(
                     "no-caps"
                 ).style(
-                    f"background: {COLOR_PRIMARY}; color: white; font-weight: 600;"
-                    " padding: 8px 24px; border-radius: 6px;"
+                    f"background: {COLOR_PRIMARY}; color: var(--of-on-primary); font-weight: 600;"
+                    " padding: 8px 24px; border-radius: var(--of-radius-element);"
                 )
 
     def _refresh_file_list(self) -> None:
@@ -253,14 +253,14 @@ class DocumentSuiteUI:
         """
         with ui.row().style(
             f"align-items: center; gap: 8px; width: 100%; padding: 6px 10px;"
-            f" background: {COLOR_OVERLAY}; border-radius: 6px;"
+            f" background: {COLOR_OVERLAY}; border-radius: var(--of-radius-element);"
         ):
             ui.label(path.name).style(
                 f"color: {COLOR_TEXT_MUTED}; font-size: 12px; flex: 1;"
-                " font-family: monospace; word-break: break-all;"
+                " font-family: var(--of-font-code); word-break: break-all;"
             )
             ui.label(format_bytes(path.stat().st_size if path.is_file() else 0)).style(
-                f"color: {COLOR_TEXT_DIM}; font-size: 11px;"
+                f"color: {COLOR_TEXT_DIM}; font-size: 12px;"
             )
             ui.button(icon="close", on_click=lambda _e, i=index: self._remove(i)).props(
                 "flat dense round size=sm"
@@ -270,7 +270,7 @@ class DocumentSuiteUI:
         """Render the (initially empty) result card."""
         with section_card() as self._result_card:
             ui.label("Results will appear here.").style(
-                f"color: {COLOR_TEXT_DIM}; font-size: 13px;"
+                f"color: {COLOR_TEXT_DIM}; font-size: 14px;"
             )
 
     # ─── File selection ───────────────────────────────────────────────────────
@@ -432,14 +432,14 @@ class DocumentSuiteUI:
             result: The completed conversion's result.
         """
         ui.label(result.detail).style(
-            f"color: {COLOR_POSITIVE}; font-size: 15px; font-weight: 700;"
+            f"color: {COLOR_POSITIVE}; font-size: 15px; font-weight: 600;"
             " margin-bottom: 12px;"
         )
 
         with ui.grid(columns=3).style("gap: 16px; width: 100%;"):
-            stat_chip("📄 Files", str(len(result.output_paths)))
-            stat_chip("🔢 Records", f"{result.records:,}")
-            stat_chip("📦 Output", format_bytes(result.output_bytes))
+            stat_chip("Files", str(len(result.output_paths)))
+            stat_chip("Records", f"{result.records:,}")
+            stat_chip("Output", format_bytes(result.output_bytes))
 
         for path in result.output_paths:
             output_file_actions(path)

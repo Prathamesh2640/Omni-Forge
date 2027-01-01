@@ -26,6 +26,7 @@ import psutil
 from nicegui import ui
 
 from shared.constants import (
+    APP_ROOT,
     BINARY_PREVIEW_NOTICE,
     BINARY_SNIFF_BYTES,
     CLIPBOARD_MAX_CHARS,
@@ -70,7 +71,7 @@ PERCENT_COMPLETE: int = 100
 
 _CARD_STYLE = (
     f"background: {COLOR_CARD_BG}; border: 1px solid {COLOR_BORDER};"
-    " border-radius: 10px; padding: 18px 22px; width: 100%;"
+    " border-radius: var(--of-radius-container); padding: 20px; width: 100%;"
 )
 
 
@@ -162,7 +163,7 @@ def section_card() -> ui.card:
 
 
 def section_title(text: str) -> ui.label:
-    """Render the small uppercase heading used above a card's contents.
+    """Render the small heading used above a card's contents.
 
     Args:
         text: Heading text.
@@ -171,9 +172,28 @@ def section_title(text: str) -> ui.label:
         The created label.
     """
     return ui.label(text).style(
-        f"color: {COLOR_TEXT_MUTED}; font-size: 11px; font-weight: 700;"
-        " text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 12px;"
+        f"color: {COLOR_TEXT_PRIMARY}; font-size: 14px; font-weight: 600;"
+        " margin-bottom: 8px;"
     )
+
+
+def svg_icon(asset: str, size_px: int = 18) -> ui.html:
+    """Render a bundled SVG inline, so it inherits the surrounding text colour.
+
+    Args:
+        asset: Path relative to the app root, e.g. ``"assets/icons/pdf_suite.svg"``.
+        size_px: Rendered width and height.
+
+    Returns:
+        The created element; empty when the file cannot be read.
+    """
+    try:
+        markup = (APP_ROOT / asset).read_text(encoding="utf-8")
+    except OSError as exc:
+        logger.warning("ui.icon_unreadable — asset=%s reason=%s", asset, exc)
+        markup = ""
+    # Not sanitised: these are our own files, shipped with the app.
+    return ui.html(markup, sanitize=False).classes("of-svg").style(f"font-size: {size_px}px;")
 
 
 def help_tooltip(text: str) -> None:
@@ -199,9 +219,9 @@ def module_header(title: str, subtitle: str, help_text: str) -> None:
     with ui.row().style("align-items: center; gap: 10px; width: 100%;"):
         with ui.column().style("gap: 2px;"):
             ui.label(title).style(
-                f"color: {COLOR_TEXT_PRIMARY}; font-size: 22px; font-weight: 700;"
+                f"color: {COLOR_TEXT_PRIMARY}; font-size: 24px; font-weight: 600;"
             )
-            ui.label(subtitle).style(f"color: {COLOR_TEXT_DIM}; font-size: 13px;")
+            ui.label(subtitle).style(f"color: {COLOR_TEXT_DIM}; font-size: 14px;")
         help_tooltip(help_text)
 
 
@@ -241,7 +261,7 @@ class ProgressPanel:
                 "align-items: center; gap: 10px; width: 100%; margin-top: 8px;"
             ):
                 self._status = ui.label("Ready.").style(
-                    f"color: {COLOR_TEXT_DIM}; font-size: 13px; flex: 1;"
+                    f"color: {COLOR_TEXT_DIM}; font-size: 14px; flex: 1;"
                 )
                 if on_cancel is not None:
                     self._cancel = (
@@ -266,7 +286,7 @@ class ProgressPanel:
         if self._status is not None:
             colour = COLOR_POSITIVE if percent >= 100 else COLOR_TEXT_DIM
             self._status.set_text(message)
-            self._status.style(f"color: {colour}; font-size: 13px; flex: 1;")
+            self._status.style(f"color: {colour}; font-size: 14px; flex: 1;")
         if self._cancel is not None:
             self._cancel.set_visibility(percent < PERCENT_COMPLETE)
 
@@ -280,7 +300,7 @@ class ProgressPanel:
             self._bar.set_value(0.0)
         if self._status is not None:
             self._status.set_text(message)
-            self._status.style(f"color: {COLOR_TEXT_DIM}; font-size: 13px; flex: 1;")
+            self._status.style(f"color: {COLOR_TEXT_DIM}; font-size: 14px; flex: 1;")
         if self._cancel is not None:
             self._cancel.set_visibility(False)
 
@@ -331,7 +351,7 @@ class OutputDirectoryPicker:
             )
             ui.button("Browse", on_click=self._browse).props("flat dense no-caps").style(
                 f"color: {COLOR_TEXT_MUTED}; border: 1px solid {COLOR_BORDER};"
-                " border-radius: 6px;"
+                " border-radius: var(--of-radius-element);"
             )
             ui.button(icon="restart_alt", on_click=self._reset).props(
                 "flat dense round"
@@ -390,7 +410,7 @@ class ErrorPanel:
         self._container.set_visibility(True)
         with self._container, ui.card().props("flat").style(
             f"background: {COLOR_NEGATIVE_SOFT}; border: 1px solid {COLOR_NEGATIVE};"
-            " border-radius: 10px; padding: 16px 20px; width: 100%;"
+            " border-radius: var(--of-radius-container); padding: 16px 20px; width: 100%;"
         ):
             with ui.row().style("align-items: center; gap: 8px; width: 100%;"):
                 ui.icon("error_outline").style(
@@ -408,8 +428,8 @@ class ErrorPanel:
                 f"color: {COLOR_TEXT_MUTED}; font-size: 12px; width: 100%;"
             ):
                 ui.label(self._detail).style(
-                    f"color: {COLOR_TEXT_MUTED}; font-size: 11px;"
-                    " font-family: monospace; white-space: pre-wrap;"
+                    f"color: {COLOR_TEXT_MUTED}; font-size: 12px;"
+                    " font-family: var(--of-font-code); white-space: pre-wrap;"
                     " word-break: break-word;"
                 )
 
@@ -444,32 +464,29 @@ async def confirm_destructive(
     """
     with ui.dialog() as dialog, ui.card().style(
         f"background: {COLOR_CARD_BG}; border: 1px solid {COLOR_WARNING};"
-        " border-radius: 10px; padding: 24px; min-width: 420px;"
+        " border-radius: var(--of-radius-container); padding: 24px; min-width: 420px;"
     ):
         with ui.row().style("align-items: center; gap: 10px;"):
             ui.icon("warning_amber").style(f"color: {COLOR_WARNING}; font-size: 24px;")
             ui.label(title).style(
-                f"color: {COLOR_TEXT_PRIMARY}; font-size: 17px; font-weight: 700;"
+                f"color: {COLOR_TEXT_PRIMARY}; font-size: 17px; font-weight: 600;"
             )
 
         ui.label(impact).style(
             f"color: {COLOR_WARNING}; font-size: 15px; font-weight: 600;"
-            " margin-top: 8px; font-family: monospace;"
+            " margin-top: 8px; font-family: var(--of-font-code);"
         )
         ui.label(detail).style(
-            f"color: {COLOR_TEXT_MUTED}; font-size: 13px; margin-top: 4px;"
+            f"color: {COLOR_TEXT_MUTED}; font-size: 14px; margin-top: 4px;"
         )
 
         with ui.row().style("justify-content: flex-end; gap: 8px; margin-top: 20px;"):
             ui.button("Cancel", on_click=dialog.close).props("flat no-caps").style(
                 f"color: {COLOR_TEXT_MUTED};"
             )
-            ui.button(confirm_label, on_click=lambda: dialog.submit(True)).props(
-                "no-caps"
-            ).style(
-                f"background: {COLOR_NEGATIVE}; color: white;"
-                " font-weight: 600; border-radius: 6px;"
-            )
+            ui.button(
+                confirm_label, on_click=lambda: dialog.submit(True), color="negative"
+            ).props("no-caps")
 
     if await show_dialog(dialog):
         await on_confirm()
@@ -729,7 +746,7 @@ async def _browse_directory_dialog(start: Path | None) -> Path | None:
 
     with ui.dialog() as dialog, ui.card().props("flat").style(
         f"background: {COLOR_CARD_BG}; border: 1px solid {COLOR_BORDER};"
-        f" border-radius: 12px; padding: 0;"
+        f" border-radius: var(--of-radius-container); padding: 0;"
         f" width: {DIRECTORY_PICKER_WIDTH_PX}px; max-width: 94vw;"
     ):
         with ui.column().style(
@@ -737,18 +754,18 @@ async def _browse_directory_dialog(start: Path | None) -> Path | None:
             f" border-bottom: 1px solid {COLOR_BORDER};"
         ):
             ui.label("Select a folder").style(
-                f"color: {COLOR_TEXT_PRIMARY}; font-size: 16px; font-weight: 700;"
+                f"color: {COLOR_TEXT_PRIMARY}; font-size: 17px; font-weight: 600;"
             )
             path_input = (
                 ui.input(value=str(current))
                 .props("dense outlined")
                 .style(
-                    f"width: 100%; margin-top: 10px; font-family: monospace;"
+                    f"width: 100%; margin-top: 10px; font-family: var(--of-font-code);"
                     f" font-size: 12px; color: {COLOR_TEXT_PRIMARY};"
                 )
             )
             ui.label("Type a path and press Enter, or browse below.").style(
-                f"color: {COLOR_TEXT_DIM}; font-size: 11px; margin-top: 4px;"
+                f"color: {COLOR_TEXT_DIM}; font-size: 12px; margin-top: 4px;"
             )
 
         listing = ui.column().style(
@@ -768,8 +785,8 @@ async def _browse_directory_dialog(start: Path | None) -> Path | None:
                 ui.button(
                     "Select Folder", on_click=lambda: dialog.submit(current)
                 ).props("no-caps").style(
-                    f"background: {COLOR_PRIMARY}; color: white;"
-                    " font-weight: 600; border-radius: 6px;"
+                    f"background: {COLOR_PRIMARY}; color: var(--of-on-primary);"
+                    " font-weight: 600; border-radius: var(--of-radius-element);"
                 )
 
     def navigate(target: Path) -> None:
@@ -797,7 +814,7 @@ async def _browse_directory_dialog(start: Path | None) -> Path | None:
                     str(root), on_click=lambda _e, r=root: navigate(r)
                 ).props("flat dense no-caps").style(
                     f"color: {COLOR_PRIMARY if is_active else COLOR_TEXT_MUTED};"
-                    " font-size: 11px; font-family: monospace;"
+                    " font-size: 12px; font-family: var(--of-font-code);"
                 )
 
         listing.clear()
@@ -876,7 +893,7 @@ async def _browse_files_dialog(
 
     with ui.dialog() as dialog, ui.card().props("flat").style(
         f"background: {COLOR_CARD_BG}; border: 1px solid {COLOR_BORDER};"
-        f" border-radius: 12px; padding: 0;"
+        f" border-radius: var(--of-radius-container); padding: 0;"
         f" width: {DIRECTORY_PICKER_WIDTH_PX}px; max-width: 94vw;"
     ):
         with ui.column().style(
@@ -884,19 +901,19 @@ async def _browse_files_dialog(
             f" border-bottom: 1px solid {COLOR_BORDER};"
         ):
             ui.label("Select files").style(
-                f"color: {COLOR_TEXT_PRIMARY}; font-size: 16px; font-weight: 700;"
+                f"color: {COLOR_TEXT_PRIMARY}; font-size: 17px; font-weight: 600;"
             )
             path_input = (
                 ui.input(value=str(current))
                 .props("dense outlined")
                 .style(
-                    f"width: 100%; margin-top: 10px; font-family: monospace;"
+                    f"width: 100%; margin-top: 10px; font-family: var(--of-font-code);"
                     f" font-size: 12px; color: {COLOR_TEXT_PRIMARY};"
                 )
             )
             filter_label = ", ".join(extensions) if extensions else "all files"
             ui.label(f"Showing: {filter_label}").style(
-                f"color: {COLOR_TEXT_DIM}; font-size: 11px; margin-top: 4px;"
+                f"color: {COLOR_TEXT_DIM}; font-size: 12px; margin-top: 4px;"
             )
 
         listing = ui.column().style(
@@ -909,7 +926,7 @@ async def _browse_files_dialog(
             f" padding: 12px 20px; border-top: 1px solid {COLOR_BORDER};"
         ):
             count_label = ui.label("0 selected").style(
-                f"color: {COLOR_TEXT_DIM}; font-size: 11px;"
+                f"color: {COLOR_TEXT_DIM}; font-size: 12px;"
             )
             with ui.row().style("gap: 8px;"):
                 ui.button("Cancel", on_click=dialog.close).props(
@@ -918,8 +935,8 @@ async def _browse_files_dialog(
                 ui.button(
                     "Add Selected", on_click=lambda: dialog.submit(sorted(selected))
                 ).props("no-caps").style(
-                    f"background: {COLOR_PRIMARY}; color: white;"
-                    " font-weight: 600; border-radius: 6px;"
+                    f"background: {COLOR_PRIMARY}; color: var(--of-on-primary);"
+                    " font-weight: 600; border-radius: var(--of-radius-element);"
                 )
 
     def update_count() -> None:
@@ -994,11 +1011,11 @@ def _file_row(
         ).props("dense")
         ui.icon("description").style(f"color: {COLOR_TEXT_DIM}; font-size: 15px;")
         ui.label(path.name).style(
-            f"color: {COLOR_TEXT_MUTED}; font-size: 13px; flex: 1;"
+            f"color: {COLOR_TEXT_MUTED}; font-size: 14px; flex: 1;"
             " word-break: break-all;"
         )
         ui.label(format_bytes(_safe_size(path))).style(
-            f"color: {COLOR_TEXT_DIM}; font-size: 11px;"
+            f"color: {COLOR_TEXT_DIM}; font-size: 12px;"
         )
 
 
@@ -1031,10 +1048,10 @@ def _picker_row(icon: str, label: str, on_click: Callable[[], None]) -> None:
     """
     with ui.row().style(
         "align-items: center; gap: 10px; width: 100%; padding: 7px 14px;"
-        " border-radius: 6px; cursor: pointer;"
+        " border-radius: var(--of-radius-element); cursor: pointer;"
     ).on("click", lambda _e: on_click()):
-        ui.icon(icon).style(f"color: {COLOR_TEXT_DIM}; font-size: 16px;")
-        ui.label(label).style(f"color: {COLOR_TEXT_MUTED}; font-size: 13px;")
+        ui.icon(icon).style(f"color: {COLOR_TEXT_DIM}; font-size: 17px;")
+        ui.label(label).style(f"color: {COLOR_TEXT_MUTED}; font-size: 14px;")
 
 
 def is_probably_binary(path: Path, sample_bytes: int = BINARY_SNIFF_BYTES) -> bool:
@@ -1107,18 +1124,18 @@ def output_file_actions(path: Path) -> None:
     """
     with ui.row().style(
         f"align-items: center; gap: 8px; margin-top: 14px; width: 100%;"
-        f" background: {COLOR_OVERLAY}; border-radius: 6px; padding: 10px 14px;"
+        f" background: {COLOR_OVERLAY}; border-radius: var(--of-radius-element); padding: 10px 14px;"
         " flex-wrap: wrap;"
     ):
         ui.label(str(path)).style(
-            f"color: {COLOR_ACCENT}; font-size: 12px; font-family: monospace;"
+            f"color: {COLOR_ACCENT}; font-size: 12px; font-family: var(--of-font-code);"
             " flex: 1; min-width: 200px; word-break: break-all;"
         )
         ui.button(
             "Open", icon="open_in_new", on_click=lambda: _open_default(path)
         ).props("no-caps dense").style(
-            f"background: {COLOR_PRIMARY}; color: white;"
-            " border-radius: 6px; font-weight: 600;"
+            f"background: {COLOR_PRIMARY}; color: var(--of-on-primary);"
+            " border-radius: var(--of-radius-element); font-weight: 600;"
         ).tooltip("Open in your system's default app")
         ui.button("View", on_click=partial(_show_file_preview, path)).props(
             "flat dense no-caps"
@@ -1290,7 +1307,7 @@ async def _show_file_preview(path: Path) -> None:
     content = read_text_preview(path)
     with ui.dialog() as dialog, ui.card().props("flat").style(
         f"background: {COLOR_CARD_BG}; border: 1px solid {COLOR_BORDER};"
-        f" border-radius: 12px; padding: 0;"
+        f" border-radius: var(--of-radius-container); padding: 0;"
         f" width: {FILE_PREVIEW_WIDTH_PX}px; max-width: 94vw;"
     ):
         with ui.row().style(
@@ -1299,7 +1316,7 @@ async def _show_file_preview(path: Path) -> None:
         ):
             ui.label(path.name).style(
                 f"color: {COLOR_TEXT_PRIMARY}; font-size: 14px; font-weight: 600;"
-                " font-family: monospace;"
+                " font-family: var(--of-font-code);"
             )
             with ui.row().style("gap: 6px;"):
                 ui.button(
@@ -1310,7 +1327,7 @@ async def _show_file_preview(path: Path) -> None:
                 ).style(f"color: {COLOR_TEXT_MUTED};")
 
         ui.label(content).style(
-            f"color: {COLOR_TEXT_MUTED}; font-size: 11px; font-family: monospace;"
+            f"color: {COLOR_TEXT_MUTED}; font-size: 12px; font-family: var(--of-font-code);"
             f" white-space: pre-wrap; word-break: break-word; padding: 16px 20px;"
             f" height: {FILE_PREVIEW_HEIGHT_PX}px; overflow-y: auto; width: 100%;"
         )
@@ -1329,7 +1346,7 @@ def stat_chip(label: str, value: str, colour: str = COLOR_PRIMARY) -> None:
     """
     with ui.card().props("flat").style(
         f"background: {COLOR_OVERLAY}; border: 1px solid {COLOR_BORDER};"
-        " border-radius: 8px; padding: 12px 16px; text-align: center;"
+        " border-radius: var(--of-radius-container); padding: 12px 16px; text-align: center;"
     ):
-        ui.label(value).style(f"color: {colour}; font-size: 22px; font-weight: 700;")
-        ui.label(label).style(f"color: {COLOR_TEXT_DIM}; font-size: 11px;")
+        ui.label(value).style(f"color: {colour}; font-size: 22px; font-weight: 600;")
+        ui.label(label).style(f"color: {COLOR_TEXT_DIM}; font-size: 12px;")

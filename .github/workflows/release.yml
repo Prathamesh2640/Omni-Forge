@@ -1,0 +1,124 @@
+name: release
+
+# Tests, builds and smoke-tests the Windows installer on every pull request and
+# version tag. Signing is deliberately NOT done here — an Authenticode key must
+# not live in CI. Download the artifact, sign it locally (see
+# docs/PUBLISHING.md), then upload to your site.
+on:
+  pull_request:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch: {}
+
+# Read-only by default; only the publish job may write. Actions are pinned to
+# commit SHAs because tags can be moved.
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: python -m ruff check .
+      - run: python -m mypy --strict .
+      - run: python -m pytest -q
+        if: ${{ !cancelled() }} # report test failures even when types fail
+
+  # Separate from verify so the bundle never picks up development packages.
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt "pyinstaller>=6.11.0"
+
+      - name: Build (PyInstaller onedir)
+        run: pyinstaller omniforge.spec
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          # Download the WebView2 Evergreen bootstrapper the installer bundles.
+          $webview = "installer/MicrosoftEdgeWebview2Setup.exe"
+          Invoke-WebRequest "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile $webview
+          $signature = Get-AuthenticodeSignature $webview
+          if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch "O=Microsoft Corporation") {
+            throw "WebView2 bootstrapper is not signed by Microsoft"
+          }
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          & $iscc installer/omniforge.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Smoke-test installer (install, launch, uninstall)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $setup = (Get-Item dist/installer/OmniForge-Setup-*.exe).FullName
+          $install = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait -PassThru
+          if ($install.ExitCode) { throw "installer exited with $($install.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\OmniForge"
+          Start-Process "$app\OmniForge.exe" "--browser"
+          $page = $null
+          foreach ($i in 1..60) {
+            try { $page = Invoke-WebRequest "http://127.0.0.1:8765" -TimeoutSec 5; break } catch { Start-Sleep 1 }
+          }
+          if (-not $page) { throw "installed app did not start" }
+          foreach ($name in "PDF Suite", "Document Suite", "Image Suite", "Media Suite", "Bulk Regex Renamer", "Duplicate Detective", "File Filter", "LLM Packager") {
+            if (-not $page.Content.Contains($name)) { throw "module missing from installed app: $name" }
+          }
+          Stop-Process -Name OmniForge -Force
+          Start-Sleep 2
+          Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
+          foreach ($i in 1..30) { if (-not (Test-Path "$app\OmniForge.exe")) { break }; Start-Sleep 1 }
+          if (Test-Path "$app\OmniForge.exe") { throw "uninstall left the app behind" }
+
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-FileHash dist/installer/*.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } |
+            Out-File dist/installer/SHA256SUMS.txt -Encoding ascii
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: OmniForge-windows
+          if-no-files-found: error
+          path: |
+            dist/installer/*.exe
+            dist/installer/SHA256SUMS.txt
+
+  # Attaches the (unsigned) installer to a draft GitHub Release for convenience.
+  # For your own-site distribution, sign locally first, then upload the signed
+  # file to your host — do not ship the unsigned artifact to end users.
+  publish:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [verify, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: OmniForge-windows
+          path: release
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          draft: true
+          files: release/*

@@ -84,3 +84,29 @@ class ModuleDegradedEvent(BaseModel):
 
     module_id: str
     reason: str
+
+
+class DegradedModule(BaseModel):
+    """A module the Registry could not load, with enough metadata to show it.
+
+    ``degraded_modules()`` returns only ``{id: reason}``, which is too little to
+    place a degraded module under its pillar or drive an install guide. The
+    Registry retains this richer record so the shell can render the module
+    in place, disabled, with an actionable "how to enable it" dialog (RFC 0008).
+
+    Attributes:
+        module_id: Dot-separated module identifier.
+        name: Human-readable name. Falls back to ``module_id`` when the
+            manifest never parsed far enough to read a name.
+        pillar: The pillar this module belongs to, or ``""`` when unknown
+            (a manifest that failed to parse) — the shell groups those apart.
+        reason: Human-readable failure description, typically an install guide.
+        external_binaries: Binaries the module declared it needs, e.g.
+            ``["ffmpeg", "ffprobe"]``. Drives the "Needs <binary>" badge.
+    """
+
+    module_id: str
+    name: str
+    pillar: str = ""
+    reason: str
+    external_binaries: list[str] = Field(default_factory=list)

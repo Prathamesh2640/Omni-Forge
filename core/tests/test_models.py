@@ -7,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from core.models import (
+    DegradedModule,
     ModuleDegradedEvent,
     ModuleLoadedEvent,
     ProgressEvent,
@@ -52,3 +53,23 @@ class TestRegistryEvents:
     def test_degraded_event_carries_the_reason(self) -> None:
         event = ModuleDegradedEvent(module_id="converters.media_suite", reason="ffmpeg missing")
         assert event.reason == "ffmpeg missing"
+
+
+class TestDegradedModule:
+    def test_carries_metadata_for_the_shell(self) -> None:
+        degraded = DegradedModule(
+            module_id="converters.media_suite",
+            name="Media Suite",
+            pillar="converters",
+            reason="needs FFmpeg",
+            external_binaries=["ffmpeg", "ffprobe"],
+        )
+        assert degraded.pillar == "converters"
+        assert degraded.external_binaries == ["ffmpeg", "ffprobe"]
+
+    def test_pillar_and_binaries_default_when_unknown(self) -> None:
+        degraded = DegradedModule(
+            module_id="<unknown>", name="<unknown>", reason="bad manifest"
+        )
+        assert degraded.pillar == ""
+        assert degraded.external_binaries == []

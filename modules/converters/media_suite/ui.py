@@ -201,7 +201,7 @@ class MediaSuiteUI:
                 ui.label(
                     "The video bitrate is derived from the clip's duration so "
                     "the result lands near the limit rather than far under it."
-                ).style(f"color: {COLOR_TEXT_DIM}; font-size: 11px;")
+                ).style(f"color: {COLOR_TEXT_DIM}; font-size: 12px;")
 
             elif self._operation is MediaOperation.THUMBNAILS:
                 ui.number(
@@ -215,18 +215,18 @@ class MediaSuiteUI:
                     ),
                 ).props("outlined dense").style("width: 100%;")
                 ui.label("Stills are spread evenly across the clip.").style(
-                    f"color: {COLOR_TEXT_DIM}; font-size: 11px;"
+                    f"color: {COLOR_TEXT_DIM}; font-size: 12px;"
                 )
 
             elif self._operation is MediaOperation.NORMALIZE_AUDIO:
                 ui.label(
                     "Targets -16 LUFS integrated loudness with a -1.5 dB true "
                     "peak ceiling, the EBU R128 broadcast standard."
-                ).style(f"color: {COLOR_TEXT_DIM}; font-size: 11px;")
+                ).style(f"color: {COLOR_TEXT_DIM}; font-size: 12px;")
             else:
                 ui.label(
                     f"Accepts: {', '.join(INPUT_EXTENSIONS[self._operation])}"
-                ).style(f"color: {COLOR_TEXT_DIM}; font-size: 11px;")
+                ).style(f"color: {COLOR_TEXT_DIM}; font-size: 12px;")
 
     def _render_files_card(self) -> None:
         """Render the input file list and its controls."""
@@ -255,8 +255,8 @@ class MediaSuiteUI:
                 self._run_btn = ui.button("Run", on_click=self._on_run_click).props(
                     "no-caps"
                 ).style(
-                    f"background: {COLOR_PRIMARY}; color: white; font-weight: 600;"
-                    " padding: 8px 24px; border-radius: 6px;"
+                    f"background: {COLOR_PRIMARY}; color: var(--of-on-primary); font-weight: 600;"
+                    " padding: 8px 24px; border-radius: var(--of-radius-element);"
                 )
 
     def _refresh_file_list(self) -> None:
@@ -282,14 +282,14 @@ class MediaSuiteUI:
         """
         with ui.row().style(
             f"align-items: center; gap: 8px; width: 100%; padding: 6px 10px;"
-            f" background: {COLOR_OVERLAY}; border-radius: 6px;"
+            f" background: {COLOR_OVERLAY}; border-radius: var(--of-radius-element);"
         ):
             ui.label(path.name).style(
                 f"color: {COLOR_TEXT_MUTED}; font-size: 12px; flex: 1;"
-                " font-family: monospace; word-break: break-all;"
+                " font-family: var(--of-font-code); word-break: break-all;"
             )
             ui.label(format_bytes(path.stat().st_size if path.is_file() else 0)).style(
-                f"color: {COLOR_TEXT_DIM}; font-size: 11px;"
+                f"color: {COLOR_TEXT_DIM}; font-size: 12px;"
             )
             ui.button(icon="close", on_click=lambda _e, i=index: self._remove(i)).props(
                 "flat dense round size=sm"
@@ -299,7 +299,7 @@ class MediaSuiteUI:
         """Render the (initially empty) result card."""
         with section_card() as self._result_card:
             ui.label("Results will appear here.").style(
-                f"color: {COLOR_TEXT_DIM}; font-size: 13px;"
+                f"color: {COLOR_TEXT_DIM}; font-size: 14px;"
             )
 
     # ─── File selection ───────────────────────────────────────────────────────
@@ -467,23 +467,23 @@ class MediaSuiteUI:
             result: The completed operation's result.
         """
         ui.label(result.detail).style(
-            f"color: {COLOR_POSITIVE}; font-size: 15px; font-weight: 700;"
+            f"color: {COLOR_POSITIVE}; font-size: 15px; font-weight: 600;"
             " margin-bottom: 12px;"
         )
 
         with ui.grid(columns=3).style("gap: 16px; width: 100%;"):
-            stat_chip("🎬 Files", str(result.files_processed))
-            stat_chip("📦 Output", format_bytes(result.output_bytes))
+            stat_chip("Files", str(result.files_processed))
+            stat_chip("Output", format_bytes(result.output_bytes))
             saved = result.bytes_saved
             stat_chip(
-                "📉 Saved" if saved >= 0 else "📈 Larger",
+                "Saved" if saved >= 0 else "Larger",
                 f"{format_bytes(abs(saved))} ({abs(result.size_change_percent):.0f}%)",
                 colour=COLOR_POSITIVE if saved > 0 else COLOR_WARNING,
             )
 
         for note in result.warnings:
-            ui.label(f"⚠ {note}").style(
-                f"color: {COLOR_WARNING}; font-size: 11px; margin-top: 6px;"
+            ui.label(note).style(
+                f"color: {COLOR_WARNING}; font-size: 12px; margin-top: 6px;"
             )
 
         for path in result.output_paths:
@@ -500,16 +500,16 @@ class MediaSuiteUI:
         """
         with ui.row().style(
             f"align-items: center; gap: 10px; margin-top: 14px; width: 100%;"
-            f" background: {COLOR_OVERLAY}; border-radius: 6px; padding: 10px 14px;"
+            f" background: {COLOR_OVERLAY}; border-radius: var(--of-radius-element); padding: 10px 14px;"
         ):
             ui.icon("folder").style(f"color: {COLOR_WARNING}; font-size: 18px;")
             ui.label(str(path)).style(
                 f"color: {COLOR_TEXT_MUTED}; font-size: 12px;"
-                " font-family: monospace; flex: 1; word-break: break-all;"
+                " font-family: var(--of-font-code); flex: 1; word-break: break-all;"
             )
             count = sum(1 for entry in path.rglob("*") if entry.is_file())
             ui.label(f"{count} files").style(
-                f"color: {COLOR_TEXT_DIM}; font-size: 11px;"
+                f"color: {COLOR_TEXT_DIM}; font-size: 12px;"
             )
 
 

@@ -30,10 +30,9 @@ install-dev:
 	pre-commit install
 
 # ─── Build ────────────────────────────────────────────────────────────────────
-# omniforge.spec is a Phase 8 deliverable. Say so plainly rather than letting
-# PyInstaller fail with a stack trace about a missing file.
+# Build from a clean virtualenv: PyInstaller follows whatever is installed, so a
+# global interpreter full of unrelated packages makes a slower, larger bundle.
 build:
-	@python -c "import pathlib, sys; sys.exit(0) if pathlib.Path('omniforge.spec').is_file() else (print('omniforge.spec does not exist yet - packaging is Phase 8.'), sys.exit(1))"
 	pyinstaller omniforge.spec
 
 # ─── Clean ────────────────────────────────────────────────────────────────────

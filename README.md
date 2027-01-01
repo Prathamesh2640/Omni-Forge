@@ -199,8 +199,8 @@ you choose.
 - Four output modes: **Copy**, **Move**, **Zip**, **Manifest** (a tab-separated
   listing that copies nothing)
 - Directory hierarchy is preserved by default, or flattened into a single folder
-- **Move is the only destructive mode** — originals route through
-  `core/recycle_store` first, so an extraction is undoable for 24 hours (rule B-04)
+- **Move is the only mode that changes the source** — each file is relocated, not
+  copied, and a completed run can be reversed with one click via **Undo Move**
 - An output directory nested inside the source is rejected outright, so a run
   can never feed on its own output
 - Results are written to `exports/file_filter/`
@@ -213,6 +213,8 @@ This is the V1 flagship.
 - Recursive scan with gitignore-style exclude patterns (`pathspec`)
 - Include-by-extension filtering; files over 5 MiB are skipped
 - Per-file headers delimiting each file in the output
+- Table of contents with per-file line and token counts, and optional splitting
+  into numbered parts under a token limit
 - Token counting via `tiktoken` (GPT-4o / GPT-4 / GPT-3.5 encodings)
 
   `tiktoken` fetches its BPE vocabulary over the internet the first time it is
@@ -294,3 +296,9 @@ The dependency order is strict: `shared` depends on nothing internal, `core` may
 ### Adding a module
 
 A module directory contains `__init__.py` (exposing a `create()` factory), `manifest.json`, `logic.py`, `ui.py`, `models.py`, `constants.py`, and `tests/`. The manifest must declare a `tier` (`v1`/`v2`/`v3`); only shipped tiers load. `logic.py` holds all business logic and imports no NiceGUI; `ui.py` holds all presentation and reaches logic only through the EventBus. The registry discovers the module automatically on next launch.
+
+## License
+
+OmniForge is free software, licensed under the **GNU Affero General Public License v3.0 or later** (`AGPL-3.0-or-later`) — see [`LICENSE`](LICENSE). Bundled third-party components are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md); notably the PDF engine **PyMuPDF** is AGPL-3.0, which is why OmniForge is too.
+
+Under the AGPL, anyone who receives a distributed build is entitled to its complete corresponding source. The source is therefore published alongside every release. FFmpeg is **not** bundled — Media Suite invokes a user-installed FFmpeg and guides installation when it is absent, so no (L)GPL binary is redistributed. Packaging and release steps live in [`docs/PUBLISHING.md`](docs/PUBLISHING.md).

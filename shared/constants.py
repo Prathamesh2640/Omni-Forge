@@ -6,32 +6,70 @@ module-specific ``constants.py``.
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
 
 def _resolve_app_root() -> Path:
-    """Locate the writable application root, independent of the working dir.
+    """Locate the root the application is *read* from, independent of the CWD.
 
-    In a normal source checkout this is the repository root (the parent of
-    ``shared/``). Under a PyInstaller freeze ``__file__`` points inside the
-    read-only ``_MEI`` bundle, so the writable root is the directory next to
-    the executable instead.
+    In a source checkout this is the repository root (the parent of ``shared/``).
+    Under a PyInstaller freeze the bundled code and data — ``modules/`` (with the
+    manifests the registry discovers) and ``assets/`` — are unpacked to
+    ``sys._MEIPASS`` (the ``_internal`` directory in a onedir build, a temp
+    directory in onefile). That is emphatically **not** the directory next to the
+    executable: PyInstaller 6 keeps only the ``.exe`` at the top level and puts
+    everything else under ``_internal``. Reading from the executable's own folder
+    therefore finds no modules at all.
 
-    Anchoring every write location here means ``exports/``, ``temp/``,
-    ``data/``, the log directory, the recycle store and the single-instance
-    lock resolve to the same place no matter where the app is launched from —
-    a Start-menu shortcut (CWD ``C:\\Windows\\System32``), a service, or
-    ``python app.py`` invoked from another directory. Deriving them from the
-    current working directory instead silently scattered outputs and the lock
-    across whatever folder happened to be current.
+    This governs reads only. Everything the app *writes* resolves through
+    :func:`_resolve_data_root`, which is a per-user directory under a freeze so an
+    installed, read-only app still has somewhere to work.
 
     Returns:
-        Absolute path to the application root.
+        Absolute path to the application (read) root.
     """
     if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return Path(meipass)
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent
+
+
+def _resolve_data_root() -> Path:
+    """Locate the writable root for everything the app produces.
+
+    In a source checkout this is the repository root, so a developer's outputs,
+    logs and database stay in the project tree exactly as before. Under a
+    PyInstaller freeze the application may be installed somewhere the current
+    user cannot write — ``C:\\Program Files\\OmniForge`` or ``/Applications`` —
+    so writes are redirected to a per-user application-data directory instead:
+
+    - Windows: ``%LOCALAPPDATA%\\OmniForge``
+    - macOS:   ``~/Library/Application Support/OmniForge``
+    - Linux:   ``$XDG_DATA_HOME/omniforge`` (or ``~/.local/share/omniforge``)
+
+    Keeping this separate from :func:`_resolve_app_root` is the whole point:
+    read-only bundled assets (``bundled/``, ``assets/``) are still found next to
+    the executable, while ``exports/``, ``temp/``, ``data/``, the logs, the
+    recycle store and the single-instance lock land somewhere writable. Anchoring
+    writes to the executable's own folder — the previous behaviour — silently
+    failed the moment the app was installed anywhere but a writable directory.
+
+    Returns:
+        Absolute path to the writable data root.
+    """
+    if not getattr(sys, "frozen", False):
+        return _resolve_app_root()
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "OmniForge"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "OmniForge"
+    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(base) / "omniforge"
 
 
 # ─── Application Identity ──────────────────────────────────────────────────────
@@ -54,18 +92,23 @@ VALID_TIERS: frozenset[str] = frozenset({"v1", "v2", "v3"})
 SHIPPED_TIERS: frozenset[str] = frozenset({"v1"})
 
 # ─── File System ───────────────────────────────────────────────────────────────
-# Absolute, CWD-independent (see :func:`_resolve_app_root`). Stored as strings
-# so the many ``Path(EXPORTS_DIR)`` call sites keep working unchanged.
+# Absolute and CWD-independent. Two roots (see the resolver docstrings):
+#   APP_ROOT  — where the app is *read* from (bundled binaries, assets).
+#   DATA_ROOT — where the app *writes* (exports, temp, data, logs, recycle, lock).
+# They are the same directory in a source checkout, and diverge under a freeze so
+# an installed, read-only app still has a writable home. Stored as strings so the
+# many ``Path(EXPORTS_DIR)`` call sites keep working unchanged.
 APP_ROOT: Path = _resolve_app_root()
-LOCK_FILE_PATH: str = str(APP_ROOT / "data" / "omniforge.lock")
+DATA_ROOT: Path = _resolve_data_root()
+LOCK_FILE_PATH: str = str(DATA_ROOT / "data" / "omniforge.lock")
 # A lock file is created and then written, so a competing launch can catch it
 # momentarily empty. Re-reading a few times tells "still being written" apart
 # from "abandoned by a crash" without needing a timestamp (RFC 0005).
 LOCK_READ_ATTEMPTS: int = 5
 LOCK_READ_RETRY_SECONDS: float = 0.05
-EXPORTS_DIR: str = str(APP_ROOT / "exports")
-TEMP_DIR: str = str(APP_ROOT / "temp")
-DATA_DIR: str = str(APP_ROOT / "data")
+EXPORTS_DIR: str = str(DATA_ROOT / "exports")
+TEMP_DIR: str = str(DATA_ROOT / "temp")
+DATA_DIR: str = str(DATA_ROOT / "data")
 
 # ─── Storage ───────────────────────────────────────────────────────────────────
 # How long the writer waits after a change before writing, so a burst of
@@ -77,7 +120,7 @@ STORAGE_FLUSH_JOIN_SECONDS: float = 5.0
 
 # ─── Logging ───────────────────────────────────────────────────────────────────
 LOG_ROOT_NAME: str = "omniforge"
-LOG_DIR: str = str(APP_ROOT / "data" / "logs")
+LOG_DIR: str = str(DATA_ROOT / "data" / "logs")
 # Static, NOT date-stamped. TimedRotatingFileHandler owns the dating: the live
 # file is always omniforge.log and a midnight rollover becomes
 # omniforge.log.2026-07-24. Putting a date in the name as well made the two
@@ -233,7 +276,7 @@ WINDOWS_CRITICAL_PIDS: frozenset[int] = frozenset({0, 4})
 POSIX_INIT_PID: int = 1
 
 # ─── Recycle Store (rule B-04) ─────────────────────────────────────────────────
-RECYCLE_DIR: str = str(APP_ROOT / "data" / "recycle")
+RECYCLE_DIR: str = str(DATA_ROOT / "data" / "recycle")
 # Payload directory used when a source lives on a different volume from the app.
 # Moving across volumes turns a rename into a full copy — multi-GB and slow — so
 # the payload is written to the source's own volume instead. See RFC 0003.
@@ -257,12 +300,29 @@ SECONDS_PER_MINUTE: int = 60
 SECONDS_PER_HOUR: int = 3600
 MILLISECONDS_PER_SECOND: int = 1000
 
+
+def ensure_data_dirs() -> None:
+    """Create the writable data tree, so the first write never hits a missing dir.
+
+    Under a freeze :data:`DATA_ROOT` is a per-user directory that will not exist
+    on a first run. The logger, recycle store and each module create their own
+    subdirectories lazily, but the single-instance lock is written very early —
+    before any of them run — so the top-level tree is materialised here, once,
+    from the application startup hook. A no-op when the directories already
+    exist (the normal source-checkout case).
+    """
+    for path in (EXPORTS_DIR, TEMP_DIR, DATA_DIR, LOG_DIR, RECYCLE_DIR):
+        Path(path).mkdir(parents=True, exist_ok=True)
+
 # ─── Win32 ─────────────────────────────────────────────────────────────────────
 # MB_ICONERROR flag for user32.MessageBoxW.
 MB_ICONERROR: int = 0x10
 
 # ─── UI Layout ─────────────────────────────────────────────────────────────────
-SIDEBAR_WIDTH_PX: int = 220
+SIDEBAR_WIDTH_PX: int = 240
+# URL the bundled assets (fonts, stylesheet, icons) are served under, locally.
+ASSETS_ROUTE: str = "/assets"
+ASSETS_DIR: str = str(APP_ROOT / "assets")
 HEADER_HEIGHT_PX: int = 56
 WINDOW_WIDTH: int = 1280
 WINDOW_HEIGHT: int = 800

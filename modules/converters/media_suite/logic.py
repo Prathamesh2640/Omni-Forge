@@ -66,7 +66,7 @@ from modules.converters.media_suite.models import (
     MediaResult,
     SizePreset,
 )
-from shared.constants import DEFAULT_EXECUTION_TIMEOUT_SECONDS
+from shared.constants import APP_ROOT, DEFAULT_EXECUTION_TIMEOUT_SECONDS
 from shared.platform_info import is_windows
 from shared.validators import validate_write_target
 
@@ -166,7 +166,7 @@ def find_binary(name: str) -> Path | None:
         Path to the executable, or ``None`` when it cannot be found.
     """
     suffix = ".exe" if is_windows() else ""
-    bundled = Path(BUNDLED_DIR) / f"{name}{suffix}"
+    bundled = APP_ROOT / BUNDLED_DIR / f"{name}{suffix}"
     if bundled.is_file():
         return bundled.resolve()
     found = shutil.which(name)
@@ -378,12 +378,7 @@ class MediaSuiteLogic:
                     f"{source.name}: {target_mb} MB is very small for "
                     f"{info.duration_seconds:.0f}s — encoded at the minimum bitrate."
                 )
-            arguments = [
-                "-c:v", "libx264", "-preset", X264_PRESET,
-                "-b:v", f"{bitrate}k",
-                "-maxrate", f"{bitrate}k",
-                "-bufsize", f"{bitrate * 2}k",
-            ]
+            arguments = self._bitrate_arguments(bitrate)
 
         audio = ["-c:a", "aac", "-b:a", f"{AUDIO_BITRATE_KBPS}k"] if info.has_audio else ["-an"]
         self.run_ffmpeg(
@@ -392,12 +387,39 @@ class MediaSuiteLogic:
             report,
         )
 
-        if target.is_file() and target.stat().st_size > target_mb * BYTES_PER_MIB:
+        limit = target_mb * BYTES_PER_MIB
+        # Rate control can overshoot on short clips. The point of a target is to
+        # get under an upload limit, so correct once by the measured excess.
+        if bitrate and bitrate > MIN_VIDEO_BITRATE_KBPS and self._exceeds(target, limit):
+            scale = limit / target.stat().st_size * (1 - CONTAINER_OVERHEAD_FRACTION)
+            bitrate = max(MIN_VIDEO_BITRATE_KBPS, int(bitrate * scale))
+            self.run_ffmpeg(
+                ["-i", str(source), *self._bitrate_arguments(bitrate), *audio, str(target)],
+                info.duration_seconds,
+                report,
+            )
+
+        if self._exceeds(target, limit):
             notes.append(
                 f"{source.name}: the encode came out above {target_mb} MB. "
                 "Try a lower target or a shorter clip."
             )
         return [target], notes
+
+    @staticmethod
+    def _exceeds(path: Path, limit: int) -> bool:
+        """Return True when *path* exists and is larger than *limit* bytes."""
+        return path.is_file() and path.stat().st_size > limit
+
+    @staticmethod
+    def _bitrate_arguments(bitrate: int) -> list[str]:
+        """Return the x264 arguments for a bitrate-capped encode."""
+        return [
+            "-c:v", "libx264", "-preset", X264_PRESET,
+            "-b:v", f"{bitrate}k",
+            "-maxrate", f"{bitrate}k",
+            "-bufsize", f"{bitrate * 2}k",
+        ]
 
     def _extract_audio(
         self,

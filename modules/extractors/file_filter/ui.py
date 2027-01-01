@@ -183,11 +183,11 @@ class FileFilterUI:
                     "flat dense no-caps"
                 ).style(
                     f"color: {COLOR_TEXT_MUTED}; border: 1px solid {COLOR_BORDER};"
-                    " border-radius: 6px;"
+                    " border-radius: var(--of-radius-element);"
                 )
                 ui.button("Scan", on_click=self._on_scan_click).props("no-caps").style(
-                    f"background: {COLOR_PRIMARY}; color: white; font-weight: 600;"
-                    " border-radius: 6px;"
+                    f"background: {COLOR_PRIMARY}; color: var(--of-on-primary); font-weight: 600;"
+                    " border-radius: var(--of-radius-element);"
                 )
 
             with ui.column().style("gap: 4px; width: 100%; margin-top: 12px;"):
@@ -198,7 +198,7 @@ class FileFilterUI:
                     value=self._excludes,
                     on_change=lambda e: setattr(self, "_excludes", e.value or ""),
                 ).props("outlined dense").style(
-                    "width: 100%; font-family: monospace; font-size: 12px; height: 90px;"
+                    "width: 100%; font-family: var(--of-font-code); font-size: 12px;"
                 )
 
     def _render_extensions_card(self) -> None:
@@ -281,8 +281,8 @@ class FileFilterUI:
                 on_change=lambda e, ext=extension: self._toggle(ext, bool(e.value)),
             ).props("dense")
             ui.label(extension).style(
-                f"color: {COLOR_TEXT_MUTED}; font-size: 13px;"
-                " font-family: monospace; min-width: 120px;"
+                f"color: {COLOR_TEXT_MUTED}; font-size: 14px;"
+                " font-family: var(--of-font-code); min-width: 120px;"
             )
             ui.label(f"{count:,} files").style(
                 f"color: {COLOR_TEXT_DIM}; font-size: 12px; flex: 1;"
@@ -315,15 +315,15 @@ class FileFilterUI:
                 self._run_btn = ui.button("Run", on_click=self._on_run_click).props(
                     "no-caps"
                 ).style(
-                    f"background: {COLOR_PRIMARY}; color: white; font-weight: 600;"
-                    " padding: 8px 24px; border-radius: 6px;"
+                    f"background: {COLOR_PRIMARY}; color: var(--of-on-primary); font-weight: 600;"
+                    " padding: 8px 24px; border-radius: var(--of-radius-element);"
                 )
 
     def _render_result_card(self) -> None:
         """Render the (initially empty) result card."""
         with section_card() as self._result_card:
             ui.label("Results will appear here.").style(
-                f"color: {COLOR_TEXT_DIM}; font-size: 13px;"
+                f"color: {COLOR_TEXT_DIM}; font-size: 14px;"
             )
 
     # ─── Selection ────────────────────────────────────────────────────────────
@@ -453,8 +453,8 @@ class FileFilterUI:
                     sum(e.total_bytes for e in chosen), sum(e.count for e in chosen)
                 ),
                 detail=(
-                    "The originals are copied first, then moved to the recycle "
-                    "store, where they can be restored for 24 hours."
+                    "Each file is relocated to the output folder. Use Undo Move "
+                    "on the result to put them all back."
                 ),
                 confirm_label="Move Files",
                 on_confirm=lambda: self._start(params),
@@ -573,33 +573,33 @@ class FileFilterUI:
             result: The completed run's result.
         """
         ui.label(result.detail).style(
-            f"color: {COLOR_POSITIVE}; font-size: 15px; font-weight: 700;"
+            f"color: {COLOR_POSITIVE}; font-size: 15px; font-weight: 600;"
             " margin-bottom: 12px;"
         )
 
         with ui.grid(columns=3).style("gap: 16px; width: 100%;"):
-            stat_chip("🔍 Matched", f"{result.files_matched:,}")
-            stat_chip("✅ Written", f"{result.files_written:,}")
-            stat_chip("📦 Size", format_bytes(result.total_bytes))
+            stat_chip("Matched", f"{result.files_matched:,}")
+            stat_chip("Written", f"{result.files_written:,}")
+            stat_chip("Size", format_bytes(result.total_bytes))
 
         if result.moved_pairs:
             moved = list(result.moved_pairs)
             with ui.row().style(
                 f"align-items: center; gap: 8px; margin-top: 12px; padding: 10px 14px;"
-                f" background: {COLOR_OVERLAY}; border-radius: 6px; width: 100%;"
+                f" background: {COLOR_OVERLAY}; border-radius: var(--of-radius-element); width: 100%;"
             ):
                 ui.icon("undo").style(f"color: {COLOR_WARNING}; font-size: 18px;")
                 ui.label(
                     f"{len(moved)} file(s) were relocated out of the source tree."
-                ).style(f"color: {COLOR_TEXT_MUTED}; font-size: 11px; flex: 1;")
+                ).style(f"color: {COLOR_TEXT_MUTED}; font-size: 12px; flex: 1;")
                 ui.button(
                     "Undo Move",
                     on_click=lambda: self._on_undo_click(moved),
                 ).props("flat dense no-caps").style(f"color: {COLOR_WARNING};")
 
         for note in result.warnings:
-            ui.label(f"⚠ {note}").style(
-                f"color: {COLOR_NEGATIVE}; font-size: 11px; margin-top: 6px;"
+            ui.label(note).style(
+                f"color: {COLOR_NEGATIVE}; font-size: 12px; margin-top: 6px;"
             )
 
         for path in result.output_paths:
@@ -616,16 +616,16 @@ class FileFilterUI:
         """
         with ui.row().style(
             f"align-items: center; gap: 10px; margin-top: 14px; width: 100%;"
-            f" background: {COLOR_OVERLAY}; border-radius: 6px; padding: 10px 14px;"
+            f" background: {COLOR_OVERLAY}; border-radius: var(--of-radius-element); padding: 10px 14px;"
         ):
             ui.icon("folder").style(f"color: {COLOR_WARNING}; font-size: 18px;")
             ui.label(str(path)).style(
                 f"color: {COLOR_TEXT_MUTED}; font-size: 12px;"
-                " font-family: monospace; flex: 1; word-break: break-all;"
+                " font-family: var(--of-font-code); flex: 1; word-break: break-all;"
             )
             count = sum(1 for entry in path.rglob("*") if entry.is_file())
             ui.label(f"{count:,} files").style(
-                f"color: {COLOR_TEXT_DIM}; font-size: 11px;"
+                f"color: {COLOR_TEXT_DIM}; font-size: 12px;"
             )
 
 
