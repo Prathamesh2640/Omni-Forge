@@ -298,6 +298,68 @@ async def test_degraded_module_is_not_retried_on_rescan(
     assert len(attempts) == 1
 
 
+# ─── Degraded detail (RFC 0008 — metadata for an in-place, actionable UI) ──────
+
+
+async def test_degraded_detail_carries_name_pillar_and_binaries(
+    modules_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A degraded module keeps the metadata the shell needs to render it."""
+    _write_manifest(modules_root, external_binaries=["ffmpeg", "ffprobe"])
+
+    class _FailingPackage:
+        @staticmethod
+        def create() -> _StubModule:
+            return _StubModule(fail_on_load=True)
+
+    monkeypatch.setattr(
+        registry_mod.importlib, "import_module", lambda _path: _FailingPackage
+    )
+    reg = _Registry()
+
+    await reg.discover_and_load()
+
+    detail = reg.degraded_detail()
+    assert len(detail) == 1
+    entry = detail[0]
+    assert entry.module_id == "demo.sample"
+    assert entry.name == "Demo Module"
+    assert entry.pillar == "demo"
+    assert entry.external_binaries == ["ffmpeg", "ffprobe"]
+    assert entry.reason == "ffmpeg not found on PATH"
+
+
+async def test_degraded_detail_falls_back_when_manifest_never_parsed(
+    modules_root: Path, stub_import: list[_StubModule]
+) -> None:
+    """Malformed JSON still yields a placeable record — nothing is dropped."""
+    path = _write_manifest(modules_root)
+    path.write_text("{ not valid json", encoding="utf-8")
+    reg = _Registry()
+
+    await reg.discover_and_load()
+
+    detail = reg.degraded_detail()
+    assert len(detail) == 1
+    entry = detail[0]
+    # Parsing failed before any field was read: name falls back to the id and
+    # the pillar is empty, so the shell files it under "Needs attention".
+    assert entry.name == entry.module_id
+    assert entry.pillar == ""
+    assert entry.external_binaries == []
+
+
+async def test_healthy_registry_has_no_degraded_detail(
+    modules_root: Path, stub_import: list[_StubModule]
+) -> None:
+    _write_manifest(modules_root)
+    reg = _Registry()
+
+    await reg.discover_and_load()
+
+    assert reg.degraded_detail() == []
+
+
 # ─── Platform exclusion ───────────────────────────────────────────────────────
 
 

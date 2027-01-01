@@ -96,6 +96,10 @@ FEATURES.md
 # Keep .spec files tracked — they are part of the build config
 *.manifest
 
+# ─── Packaging binaries (downloaded per-release, never committed) ─────────────
+# The WebView2 Evergreen bootstrapper the installer bundles (see docs/PUBLISHING.md).
+installer/MicrosoftEdgeWebview2Setup.exe
+
 # ─── Node (NiceGUI dev tooling if any) ────────────────────────────────────────
 node_modules/
 

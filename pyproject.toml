@@ -4,6 +4,18 @@ version = "1.0.0"
 description = "OmniForge V1 — an offline, cross-platform developer file toolkit (Converters + Extractors)"
 requires-python = ">=3.11"
 readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+classifiers = [
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.11",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: Developers",
+    "Topic :: Utilities",
+]
 
 [tool.ruff]
 target-version = "py311"

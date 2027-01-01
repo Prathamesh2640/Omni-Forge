@@ -92,7 +92,7 @@ class TestBuildCss:
             assert f"--of-{token}: {value};" in css
 
     def test_dark_theme_carries_its_primary(self) -> None:
-        assert "--of-primary: #6366f1;" in build_css(Theme.DARK)
+        assert "--of-primary: #f1f1f1;" in build_css(Theme.DARK)
 
     def test_css_is_a_single_balanced_block(self) -> None:
         css = build_css(Theme.LIGHT)

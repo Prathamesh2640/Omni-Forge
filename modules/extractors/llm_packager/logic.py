@@ -21,6 +21,7 @@ from typing import Any
 
 import pathspec
 import tiktoken
+import tiktoken.load
 
 from core.event_bus import event_bus
 from core.logger import get_logger
@@ -63,6 +64,25 @@ logger = get_logger(__name__)
 
 _FILE_HEADER = "=" * 80
 _SEPARATOR_BLANK_LINES = "\n\n"
+
+
+def _refuse_download(blobpath: str) -> bytes:
+    """Stand in for tiktoken's downloader so it can only ever use its cache.
+
+    tiktoken calls this whenever the blob it wants is missing *or* fails its
+    hash check, so a cache holding some other encoding is not enough to keep it
+    offline. Refusing here covers every such path (rule C-01).
+
+    Args:
+        blobpath: URL tiktoken wanted to fetch.
+
+    Raises:
+        OSError: Always; ``_count_tokens`` turns it into an estimate.
+    """
+    raise OSError(f"offline: vocabulary not cached ({blobpath})")
+
+
+tiktoken.load.read_file = _refuse_download
 
 
 def tiktoken_cache_dir() -> Path:
@@ -494,26 +514,28 @@ class LLMPackagerLogic:
 
         Returns:
             A ``(count, is_approximate)`` pair. ``is_approximate`` is True
-            when the count came from the character-ratio estimate.
+            when the count is an estimate or used a substitute vocabulary.
         """
         if not vocabulary_is_available():
             logger.info("llm_packager.token_estimate — no local tiktoken vocabulary")
             return self._approximate_tokens(text), True
 
         try:
-            enc = tiktoken.get_encoding(model)
+            enc, approximate = tiktoken.get_encoding(model), False
         except Exception as exc:
             logger.warning(
                 "llm_packager.tiktoken_fallback — model=%s reason=%s", model, exc
             )
             try:
-                enc = tiktoken.get_encoding(DEFAULT_TOKEN_MODEL)
+                # A different vocabulary than the one asked for: close, not exact.
+                enc, approximate = tiktoken.get_encoding(DEFAULT_TOKEN_MODEL), True
             except Exception as fallback_exc:
                 logger.warning(
                     "llm_packager.tiktoken_unavailable — reason=%s", fallback_exc
                 )
                 return self._approximate_tokens(text), True
-        return len(enc.encode(text)), False
+        # Source text may legitimately contain "<|endoftext|>"; count it as text.
+        return len(enc.encode(text, disallowed_special=())), approximate
 
     def _approximate_tokens(self, text: str) -> int:
         """Estimate a token count from character length.

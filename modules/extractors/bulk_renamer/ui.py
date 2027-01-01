@@ -164,7 +164,7 @@ class BulkRenamerUI:
                     "flat dense no-caps"
                 ).style(
                     f"color: {COLOR_TEXT_MUTED}; border: 1px solid {COLOR_BORDER};"
-                    " border-radius: 6px;"
+                    " border-radius: var(--of-radius-element);"
                 )
 
             ui.checkbox(
@@ -182,7 +182,7 @@ class BulkRenamerUI:
                     value=self._excludes,
                     on_change=lambda e: setattr(self, "_excludes", e.value or ""),
                 ).props("outlined dense").style(
-                    "width: 100%; font-family: monospace; font-size: 12px; height: 70px;"
+                    "width: 100%; font-family: var(--of-font-code); font-size: 12px;"
                 )
 
     def _render_pattern_card(self) -> None:
@@ -193,19 +193,19 @@ class BulkRenamerUI:
                 label="Match (regular expression, applied to the file name without its extension)",
                 value=self._pattern,
                 on_change=lambda e: setattr(self, "_pattern", e.value or ""),
-            ).props("outlined dense").style("width: 100%; font-family: monospace;")
+            ).props("outlined dense").style("width: 100%; font-family: var(--of-font-code);")
             ui.input(
                 label="Replace with (\\1 backreferences, {n} counter, {date})",
                 value=self._replacement,
                 on_change=lambda e: setattr(self, "_replacement", e.value or ""),
             ).props("outlined dense").style(
-                "width: 100%; font-family: monospace; margin-top: 10px;"
+                "width: 100%; font-family: var(--of-font-code); margin-top: 10px;"
             )
 
             with ui.row().style("justify-content: flex-end; width: 100%; margin-top: 12px;"):
                 ui.button("Preview", on_click=self._on_preview_click).props("no-caps").style(
-                    f"background: {COLOR_PRIMARY}; color: white; font-weight: 600;"
-                    " border-radius: 6px;"
+                    f"background: {COLOR_PRIMARY}; color: var(--of-on-primary); font-weight: 600;"
+                    " border-radius: var(--of-radius-element);"
                 )
 
     def _render_preview_card(self) -> None:
@@ -246,15 +246,15 @@ class BulkRenamerUI:
                 self._run_btn = ui.button("Run", on_click=self._on_run_click).props(
                     "no-caps"
                 ).style(
-                    f"background: {COLOR_PRIMARY}; color: white; font-weight: 600;"
-                    " padding: 8px 24px; border-radius: 6px;"
+                    f"background: {COLOR_PRIMARY}; color: var(--of-on-primary); font-weight: 600;"
+                    " padding: 8px 24px; border-radius: var(--of-radius-element);"
                 )
 
     def _render_result_card(self) -> None:
         """Render the (initially empty) result card."""
         with section_card() as self._result_card:
             ui.label("Results will appear here.").style(
-                f"color: {COLOR_TEXT_DIM}; font-size: 13px;"
+                f"color: {COLOR_TEXT_DIM}; font-size: 14px;"
             )
 
     # ─── Preview table ────────────────────────────────────────────────────────
@@ -266,14 +266,14 @@ class BulkRenamerUI:
             entry: The preview entry to describe.
         """
         if entry.conflict:
-            return "⚠ Conflict"
+            return "Conflict"
         if entry.unsafe:
-            return "⚠ Unsafe"
+            return "Unsafe"
         if not entry.matched:
             return "— unmatched"
         if entry.proposed_name == entry.original_name:
             return "No change"
-        return "✓ Rename"
+        return "Rename"
 
     async def _refresh_preview_table(self) -> None:
         """Repaint the ag-grid rows from the current preview.
@@ -492,8 +492,8 @@ class BulkRenamerUI:
             result: The completed run's result.
         """
         with ui.grid(columns=2).style("gap: 16px; width: 100%;"):
-            stat_chip("✓ Renamed", f"{result.files_renamed:,}")
-            stat_chip("⚠ Skipped", f"{result.skipped_count:,}")
+            stat_chip("Renamed", f"{result.files_renamed:,}")
+            stat_chip("Skipped", f"{result.skipped_count:,}")
 
         if result.renamed:
             with ui.row().style("justify-content: flex-end; width: 100%; margin-top: 14px;"):
@@ -501,17 +501,17 @@ class BulkRenamerUI:
                     "Undo", on_click=lambda: self._on_undo_click(result)
                 ).props("no-caps outline").style(
                     f"color: {COLOR_WARNING}; border: 1px solid {COLOR_WARNING};"
-                    " border-radius: 6px; font-weight: 600;"
+                    " border-radius: var(--of-radius-element); font-weight: 600;"
                 )
 
         for note in result.warnings:
-            ui.label(f"⚠ {note}").style(
-                f"color: {COLOR_NEGATIVE}; font-size: 11px; margin-top: 6px;"
+            ui.label(note).style(
+                f"color: {COLOR_NEGATIVE}; font-size: 12px; margin-top: 6px;"
             )
 
         if not result.warnings:
             ui.label("No conflicts or errors.").style(
-                f"color: {COLOR_POSITIVE}; font-size: 11px; margin-top: 6px;"
+                f"color: {COLOR_POSITIVE}; font-size: 12px; margin-top: 6px;"
             )
 
 

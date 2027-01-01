@@ -170,11 +170,11 @@ class DuplicateFinderUI:
                     "flat dense no-caps"
                 ).style(
                     f"color: {COLOR_TEXT_MUTED}; border: 1px solid {COLOR_BORDER};"
-                    " border-radius: 6px;"
+                    " border-radius: var(--of-radius-element);"
                 )
                 ui.button("Scan", on_click=self._on_scan_click).props("no-caps").style(
-                    f"background: {COLOR_PRIMARY}; color: white; font-weight: 600;"
-                    " border-radius: 6px;"
+                    f"background: {COLOR_PRIMARY}; color: var(--of-on-primary); font-weight: 600;"
+                    " border-radius: var(--of-radius-element);"
                 )
 
             with ui.row().style("gap: 16px; width: 100%; margin-top: 12px;"):
@@ -186,7 +186,7 @@ class DuplicateFinderUI:
                         value=self._excludes,
                         on_change=lambda e: setattr(self, "_excludes", e.value or ""),
                     ).props("outlined dense").style(
-                        "width: 100%; font-family: monospace; font-size: 12px; height: 90px;"
+                        "width: 100%; font-family: var(--of-font-code); font-size: 12px;"
                     )
                 with ui.column().style("gap: 4px; width: 220px;"):
                     ui.label("Minimum file size (bytes)").style(
@@ -228,15 +228,15 @@ class DuplicateFinderUI:
                 self._run_btn = ui.button("Run", on_click=self._on_run_click).props(
                     "no-caps"
                 ).style(
-                    f"background: {COLOR_PRIMARY}; color: white; font-weight: 600;"
-                    " padding: 8px 24px; border-radius: 6px;"
+                    f"background: {COLOR_PRIMARY}; color: var(--of-on-primary); font-weight: 600;"
+                    " padding: 8px 24px; border-radius: var(--of-radius-element);"
                 )
 
     def _render_result_card(self) -> None:
         """Render the (initially empty) result card."""
         with section_card() as self._result_card:
             ui.label("Results will appear here.").style(
-                f"color: {COLOR_TEXT_DIM}; font-size: 13px;"
+                f"color: {COLOR_TEXT_DIM}; font-size: 14px;"
             )
 
     # ─── Groups ───────────────────────────────────────────────────────────────
@@ -251,7 +251,7 @@ class DuplicateFinderUI:
                 return
             if not self._scan.groups:
                 ui.label("No duplicates found.").style(
-                    f"color: {COLOR_POSITIVE}; font-size: 13px; padding: 6px 2px;"
+                    f"color: {COLOR_POSITIVE}; font-size: 14px; padding: 6px 2px;"
                 )
                 return
             groups = self._scan.groups
@@ -288,7 +288,7 @@ class DuplicateFinderUI:
         """
         with ui.card().props("flat").style(
             f"background: {COLOR_OVERLAY}; border: 1px solid {COLOR_BORDER};"
-            " border-radius: 8px; padding: 10px 14px; width: 100%;"
+            " border-radius: var(--of-radius-container); padding: 10px 14px; width: 100%;"
         ):
             with ui.row().style(
                 "align-items: center; justify-content: space-between; width: 100%;"
@@ -303,7 +303,7 @@ class DuplicateFinderUI:
                     ui.label(
                         f"{len(group.files)} copies · {format_bytes(group.size_bytes)} each"
                     ).style(
-                        f"color: {COLOR_TEXT_MUTED}; font-size: 13px; font-weight: 600;"
+                        f"color: {COLOR_TEXT_MUTED}; font-size: 14px; font-weight: 600;"
                     )
                 ui.label(f"reclaims {format_bytes(group.wasted_bytes)}").style(
                     f"color: {COLOR_WARNING}; font-size: 12px;"
@@ -323,7 +323,7 @@ class DuplicateFinderUI:
             else:
                 for f in group.files:
                     ui.label(str(f.path)).style(
-                        f"color: {COLOR_TEXT_DIM}; font-size: 11px; font-family: monospace;"
+                        f"color: {COLOR_TEXT_DIM}; font-size: 12px; font-family: var(--of-font-code);"
                         " word-break: break-all; margin-left: 30px;"
                     )
 
@@ -524,15 +524,15 @@ class DuplicateFinderUI:
             result: The completed run's result.
         """
         with ui.grid(columns=2).style("gap: 16px; width: 100%;"):
-            stat_chip("🗑️ Deleted", f"{result.files_deleted:,}")
+            stat_chip("Deleted", f"{result.files_deleted:,}")
             # Not "Reclaimed" — the bytes are still on disk holding the undo
             # window open, and free space has not moved yet.
-            stat_chip("📦 Recoverable", format_bytes(result.bytes_pending_release))
+            stat_chip("Recoverable", format_bytes(result.bytes_pending_release))
 
         if result.recycle_batch_id is not None:
             with ui.row().style(
                 f"align-items: center; gap: 8px; margin-top: 12px; padding: 10px 14px;"
-                f" background: {COLOR_OVERLAY}; border-radius: 6px; width: 100%;"
+                f" background: {COLOR_OVERLAY}; border-radius: var(--of-radius-element); width: 100%;"
             ):
                 ui.icon("restore_from_trash").style(
                     f"color: {COLOR_WARNING}; font-size: 18px;"
@@ -541,11 +541,11 @@ class DuplicateFinderUI:
                     "Deleted files moved to the recycle store — restorable for 24 "
                     f"hours (batch {result.recycle_batch_id}). That space is released "
                     "when the batch expires, or now via the Recycle Bin in the header."
-                ).style(f"color: {COLOR_TEXT_MUTED}; font-size: 11px; flex: 1;")
+                ).style(f"color: {COLOR_TEXT_MUTED}; font-size: 12px; flex: 1;")
 
         for note in result.warnings:
-            ui.label(f"⚠ {note}").style(
-                f"color: {COLOR_NEGATIVE}; font-size: 11px; margin-top: 6px;"
+            ui.label(note).style(
+                f"color: {COLOR_NEGATIVE}; font-size: 12px; margin-top: 6px;"
             )
 
 

@@ -184,7 +184,7 @@ class TestBinaryDiscovery:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A packaged build must use its own FFmpeg, not whatever is installed."""
-        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("modules.converters.media_suite.logic.APP_ROOT", tmp_path)
         bundled = tmp_path / "bundled"
         bundled.mkdir()
         monkeypatch.setattr(
@@ -198,7 +198,7 @@ class TestBinaryDiscovery:
     def test_windows_looks_for_an_exe(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("modules.converters.media_suite.logic.APP_ROOT", tmp_path)
         bundled = tmp_path / "bundled"
         bundled.mkdir()
         monkeypatch.setattr(
@@ -212,14 +212,14 @@ class TestBinaryDiscovery:
     def test_falls_back_to_path(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("modules.converters.media_suite.logic.APP_ROOT", tmp_path)
         monkeypatch.setattr("shutil.which", lambda _n: "/usr/bin/ffmpeg")
         assert find_binary("ffmpeg") == Path("/usr/bin/ffmpeg")
 
     def test_returns_none_when_absent(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("modules.converters.media_suite.logic.APP_ROOT", tmp_path)
         monkeypatch.setattr("shutil.which", lambda _n: None)
         assert find_binary("ffmpeg") is None
 
@@ -417,6 +417,39 @@ class TestCompressVideo:
             ),
         )
         assert any("above 10 MB" in note for note in result.warnings)
+
+    def test_an_overshoot_is_corrected_with_one_lower_bitrate_pass(
+        self,
+        logic: MediaSuiteLogic,
+        video: Path,
+        out_dir: Path,
+        available: None,
+        probed: dict[str, object],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A file slightly over an upload limit is still rejected by the upload."""
+        bitrates: list[int] = []
+
+        def first_pass_too_big(command: list[str], **_kw: object) -> _FakePopen:
+            bitrates.append(int(command[command.index("-b:v") + 1].rstrip("k")))
+            target = Path(command[-1])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"x" * ((11 if len(bitrates) == 1 else 9) * 1024 * 1024))
+            return _FakePopen(command)
+
+        monkeypatch.setattr(
+            "modules.converters.media_suite.logic.subprocess.Popen", first_pass_too_big
+        )
+
+        _events, result = run(
+            logic,
+            _params(
+                MediaOperation.COMPRESS_VIDEO, [video], out_dir, preset=SizePreset.DISCORD
+            ),
+        )
+        assert len(bitrates) == 2
+        assert bitrates[1] < bitrates[0]
+        assert result.warnings == []
 
 
 class TestExtractAudio:

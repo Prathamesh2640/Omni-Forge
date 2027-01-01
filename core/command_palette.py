@@ -324,7 +324,7 @@ class CommandPalette:
             self._dialog = dialog
             with ui.card().style(
                 f"background: {COLOR_CARD_BG}; border: 1px solid {COLOR_BORDER};"
-                " border-radius: 12px; padding: 0; width: 560px; max-width: 92vw;"
+                " border-radius: var(--of-radius-container); padding: 0; width: 560px; max-width: 92vw;"
             ).props("flat"):
                 self._input = (
                     ui.input(placeholder="Search modules…", on_change=self._on_query_change)
@@ -411,7 +411,7 @@ class CommandPalette:
         with self._result_column:
             if not self._results:
                 ui.label("No matching modules.").style(
-                    f"color: {COLOR_TEXT_DIM}; font-size: 13px; padding: 18px;"
+                    f"color: {COLOR_TEXT_DIM}; font-size: 14px; padding: 18px;"
                 )
                 return
 
@@ -430,21 +430,21 @@ class CommandPalette:
 
         with ui.row().style(
             f"align-items: center; gap: 10px; width: 100%; padding: 9px 14px;"
-            f" border-radius: 6px; cursor: pointer; background: {background};"
+            f" border-radius: var(--of-radius-element); cursor: pointer; background: {background};"
         ).on("click", lambda _e, i=index: self._activate_index(i)):
             if entry.kind is EntryKind.RECENT:
                 ui.icon("history").style(f"color: {COLOR_TEXT_DIM}; font-size: 15px;")
             with ui.column().style("gap: 0; flex: 1;"):
                 ui.label(entry.title).style(
                     f"color: {COLOR_TEXT_PRIMARY if is_selected else COLOR_TEXT_MUTED};"
-                    " font-size: 13px; font-weight: 500;"
+                    " font-size: 14px; font-weight: 500;"
                 )
                 if entry.subtitle:
                     ui.label(entry.subtitle).style(
-                        f"color: {COLOR_TEXT_DIM}; font-size: 11px;"
+                        f"color: {COLOR_TEXT_DIM}; font-size: 12px;"
                     )
             if is_selected:
-                ui.label("↵").style(f"color: {COLOR_PRIMARY}; font-size: 13px;")
+                ui.label("↵").style(f"color: {COLOR_PRIMARY}; font-size: 14px;")
 
     def _activate_index(self, index: int) -> None:
         """Select *index* and activate it (used by mouse clicks)."""

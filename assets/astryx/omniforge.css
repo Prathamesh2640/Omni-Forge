@@ -1,0 +1,95 @@
+/* OmniForge component styles: Meta's Astryx design system (v0.7.36, Neutral
+ * theme) mapped onto the Quasar elements NiceGUI renders. Astryx itself is
+ * React-only, so its tokens and component specs are applied here instead.
+ * Colours come from the --of-* tokens in core/theme_engine.py. */
+:root {
+  --of-radius-inner: 6px;
+  --of-radius-element: 10px;
+  --of-radius-container: 12px;
+  --of-radius-full: 9999px;
+  --of-font-body: Figtree, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --of-font-code: ui-monospace, "SF Mono", Monaco, Consolas, "Liberation Mono", monospace;
+  --of-ease: cubic-bezier(0.24, 1, 0.4, 1);
+  --of-fast: 125ms;
+}
+
+/* Quasar's palette utilities are `!important` inside a cascade layer. Important
+ * rules win in *reverse* layer order, so overriding them takes `!important` in
+ * the earliest layer, `theme`, not an unlayered rule. */
+@layer theme {
+  .q-btn.bg-primary { background: var(--of-primary) !important; color: var(--of-on-primary) !important; }
+  .q-btn.bg-negative { background: var(--of-negative) !important; color: var(--of-on-negative) !important; }
+  .q-btn.text-primary { color: var(--of-text-primary) !important; }
+  .text-primary { color: var(--of-primary) !important; }
+  .bg-primary { background: var(--of-primary) !important; }
+  .q-tooltip { background: var(--of-text-primary) !important; color: var(--of-bg) !important; }
+  .q-notification { background: var(--of-surface) !important; color: var(--of-text-primary) !important; }
+}
+
+body { font-family: var(--of-font-body); font-size: 14px; line-height: 1.4286; color: var(--of-text-primary);
+  --q-primary: var(--of-primary) !important; --q-negative: var(--of-negative); --q-positive: var(--of-positive); --q-warning: var(--of-warning); }
+::selection { background: var(--of-primary); color: var(--of-on-primary); }
+* { scrollbar-width: thin; scrollbar-color: var(--of-border-strong) transparent; }
+:focus-visible { outline: 2px solid var(--of-info); outline-offset: 2px; }
+
+/* Button */
+.q-btn { min-height: 32px; padding: 6px 12px; border-radius: var(--of-radius-element); font: 500 14px/1.4286 var(--of-font-body);
+  letter-spacing: 0; text-transform: none; transition: transform var(--of-fast) var(--of-ease), opacity var(--of-fast); }
+.q-btn::before { box-shadow: none !important; }
+.q-btn:active:not(.disabled) { transform: scale(0.98); }
+.q-btn.disabled { opacity: 0.5 !important; }
+.q-btn--round { min-width: 32px; width: 32px; height: 32px; padding: 0; }
+.q-btn .q-icon { font-size: 18px; }
+.q-btn .q-icon.on-left { margin-right: 6px; }
+
+/* Card */
+.q-card { border-radius: var(--of-radius-container); box-shadow: none; color: var(--of-text-primary); }
+
+/* Text input, number input, text area, selector */
+.q-field__native, .q-field__input, .q-field__prefix, .q-field__suffix { color: var(--of-text-primary); font-size: 14px; }
+.q-field__label { color: var(--of-text-dim); font-size: 14px; }
+.q-field__marginal { color: var(--of-text-dim); }
+.q-field--outlined .q-field__control { border-radius: var(--of-radius-element); background: var(--of-field); }
+.q-field--outlined .q-field__control::before { border: 1px solid var(--of-border-strong); transition: border-color var(--of-fast); }
+.q-field--outlined .q-field__control:hover::before { border-color: var(--of-text-dim); }
+.q-field--outlined.q-field--highlighted .q-field__control::after { border: 2px solid var(--of-info); }
+.q-field--focused .q-field__label { color: var(--of-info) !important; }
+.q-field :focus-visible { outline: none; }
+
+/* Checkbox, radio */
+.q-checkbox__bg { border-radius: 4px; border-width: 1.5px; }
+.q-checkbox__inner, .q-radio__inner { color: var(--of-border-strong); }
+.q-checkbox__inner--truthy, .q-radio__inner--truthy { color: var(--of-primary); }
+.q-checkbox__svg { color: var(--of-on-primary); }
+.q-checkbox__label, .q-radio__label { font-size: 14px; }
+
+.q-slider__text { color: var(--of-on-primary); }
+
+/* Progress bar */
+.q-linear-progress { height: 8px !important; border-radius: var(--of-radius-full); }
+.q-linear-progress__track { background: var(--of-border-strong); opacity: 0.5; }
+.q-linear-progress__model { border-radius: var(--of-radius-full); }
+
+/* Dialog, menu, tooltip, toast */
+.q-dialog__backdrop { background: var(--of-scrim); }
+.q-dialog .q-card { box-shadow: var(--of-shadow); }
+.q-menu { background: var(--of-surface); color: var(--of-text-primary); border: 1px solid var(--of-border);
+  border-radius: var(--of-radius-container); box-shadow: var(--of-shadow); padding: 4px; }
+.q-menu .q-item { min-height: 32px; padding: 6px 10px; border-radius: var(--of-radius-inner); color: var(--of-text-primary); }
+.q-menu .q-item--active { background: var(--of-primary-soft); font-weight: 600; }
+.q-tooltip { border-radius: var(--of-radius-inner); font: 400 12px/1.5 var(--of-font-body); padding: 6px 10px; }
+.q-notification { border-radius: var(--of-radius-container); border: 1px solid var(--of-border); box-shadow: var(--of-shadow); }
+.q-notification.bg-positive .q-icon { color: var(--of-positive); }
+.q-notification.bg-negative .q-icon { color: var(--of-negative); }
+.q-notification.bg-warning .q-icon { color: var(--of-warning); }
+.q-expansion-item .q-item { border-radius: var(--of-radius-inner); }
+
+/* App shell */
+.of-svg, .of-svg svg { display: block; width: 1em; height: 1em; flex-shrink: 0; }
+.of-nav { transition: background-color var(--of-fast) var(--of-ease); }
+.of-nav:hover { background-color: var(--of-overlay); }
+.of-tile { transition: border-color var(--of-fast), background-color var(--of-fast); }
+.of-tile:hover { border-color: var(--of-border-strong) !important; background: var(--of-overlay) !important; }
+.of-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; width: 100%; }
+
+@media (prefers-reduced-motion: reduce) { * { transition-duration: 0s !important; } .q-btn:active { transform: none !important; } }
