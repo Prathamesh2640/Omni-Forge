@@ -711,3 +711,68 @@ class TestNonClobberingRename:
             logic._rename_without_clobbering(source, root / "b.txt")
 
         assert source.is_file()  # nothing lost when the cause is unknown
+
+
+@pytest.mark.asyncio()
+@pytest.mark.parametrize("by_timeout", [False, True])
+async def test_a_stopped_rename_still_offers_undo(
+    logic: BulkRenamerLogic,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    by_timeout: bool,
+) -> None:
+    """Files renamed before the stop must reach the UI with their undo pairs."""
+    import functools
+    import time
+
+    from modules.extractors.bulk_renamer.constants import EVENT_CANCELLED, EVENT_DONE
+
+    for index in range(50):
+        (tmp_path / f"old{index:02d}.txt").write_bytes(b"x")
+    real = logic._rename_without_clobbering
+
+    def slow(source: Path, destination: Path) -> None:
+        time.sleep(0.02)
+        real(source, destination)
+
+    monkeypatch.setattr(logic, "_rename_without_clobbering", slow)
+    if by_timeout:
+        monkeypatch.setattr(
+            logic._execution, "consume", functools.partial(logic._execution.consume, timeout=0.2)
+        )
+
+    results: list[RenameResult] = []
+    cancelled: list[int] = []
+
+    async def on_done(payload: RenameResult) -> None:
+        results.append(payload)
+
+    async def on_cancelled(_payload: object) -> None:
+        # Files must no longer be moving once the UI hears "cancelled".
+        cancelled.append(len(list(tmp_path.glob("new*"))))
+
+    event_bus.subscribe(EVENT_DONE, on_done)
+    event_bus.subscribe(EVENT_CANCELLED, on_cancelled)
+    try:
+        running = asyncio.create_task(
+            logic._on_execute(
+                RenameParams(source_dir=tmp_path, pattern="old", replacement="new")
+            )
+        )
+        if not by_timeout:
+            await asyncio.sleep(0.2)
+            await logic._on_cancel(None)
+        await running
+    finally:
+        event_bus.unsubscribe(EVENT_DONE, on_done)
+        event_bus.unsubscribe(EVENT_CANCELLED, on_cancelled)
+
+    (result,) = results
+    renamed = len(list(tmp_path.glob("new*")))
+    assert 0 < renamed < 50
+    assert len(result.renamed) == renamed
+    assert any("Stopped early" in warning for warning in result.warnings)
+    assert by_timeout or cancelled == [renamed]
+
+    logic.undo(UndoParams(pairs=result.renamed))
+    assert len(list(tmp_path.glob("old*"))) == 50

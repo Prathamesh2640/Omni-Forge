@@ -724,3 +724,56 @@ async def test_non_params_payloads_are_ignored(logic: FileFilterLogic) -> None:
     await logic._on_scan({"source_dir": "/tmp"})
     await logic._on_execute({"source_dir": "/tmp"})
     assert logic._last_result is None
+
+
+# ─── Cancellation ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("mode", [OutputMode.MOVE, OutputMode.ZIP])
+async def test_a_cancelled_run_keeps_undo_and_leaves_no_partial_archive(
+    logic: FileFilterLogic, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: OutputMode
+) -> None:
+    import time
+
+    from core.event_bus import event_bus
+    from modules.extractors.file_filter.constants import EVENT_DONE
+
+    source, out = tmp_path / "src", tmp_path / "out"
+    source.mkdir()
+    for index in range(50):
+        (source / f"{index:02d}.txt").write_bytes(b"x")
+    real = logic._relative_target
+
+    def slow(path: Path, params: FilterParams) -> str:
+        time.sleep(0.02)
+        return real(path, params)
+
+    monkeypatch.setattr(logic, "_relative_target", slow)
+    results: list[FilterResult] = []
+
+    async def on_done(payload: FilterResult) -> None:
+        results.append(payload)
+
+    event_bus.subscribe(EVENT_DONE, on_done)
+    try:
+        running = asyncio.create_task(
+            logic._on_execute(
+                FilterParams(source_dir=source, output_dir=out, output_mode=mode)
+            )
+        )
+        await asyncio.sleep(0.3)
+        await logic._on_cancel(None)
+        await running
+    finally:
+        event_bus.unsubscribe(EVENT_DONE, on_done)
+
+    if mode is OutputMode.ZIP:
+        assert results == []
+        assert list(out.rglob("*.zip")) == []
+        return
+
+    (result,) = results
+    assert 0 < len(result.moved_pairs) < 50
+    assert len(list(source.iterdir())) == 50 - len(result.moved_pairs)
+    logic.undo(UndoParams(pairs=result.moved_pairs))
+    assert len(list(source.iterdir())) == 50
