@@ -10,9 +10,9 @@
 
 #define MyAppName "OmniForge"
 #define MyAppVersion "1.0.0"
-; TODO: set these to your own identity/site before publishing.
+; Shown in Windows Settings > Apps. Change these if you publish from your own site.
 #define MyAppPublisher "OmniForge Project"
-#define MyAppURL "https://omniforge.example"
+#define MyAppURL "https://github.com/Prathamesh2640/Omni-Forge"
 #define MyAppExeName "OmniForge.exe"
 
 [Setup]

@@ -45,4 +45,4 @@ First public release — the **Offline Developer File Toolkit**.
 - 100% offline — no accounts, no telemetry, no network calls (rules C-01/C-02).
 - Licensed under the GNU AGPL-3.0-or-later.
 
-[1.0.0]: https://omniforge.example/releases/1.0.0
+[1.0.0]: https://github.com/Prathamesh2640/Omni-Forge/releases/tag/v1.0.0
