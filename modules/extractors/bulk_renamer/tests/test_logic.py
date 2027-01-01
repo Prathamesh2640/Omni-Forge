@@ -723,22 +723,22 @@ async def test_a_stopped_rename_still_offers_undo(
 ) -> None:
     """Files renamed before the stop must reach the UI with their undo pairs."""
     import functools
-    import time
 
+    from core.sandbox import stop_event
     from modules.extractors.bulk_renamer.constants import EVENT_CANCELLED, EVENT_DONE
 
     for index in range(50):
         (tmp_path / f"old{index:02d}.txt").write_bytes(b"x")
     real = logic._rename_without_clobbering
 
-    def slow(source: Path, destination: Path) -> None:
-        time.sleep(0.02)
+    def hold_after_the_first(source: Path, destination: Path) -> None:
         real(source, destination)
+        assert stop_event().wait(30), "the worker was never told to stop"
 
-    monkeypatch.setattr(logic, "_rename_without_clobbering", slow)
+    monkeypatch.setattr(logic, "_rename_without_clobbering", hold_after_the_first)
     if by_timeout:
         monkeypatch.setattr(
-            logic._execution, "consume", functools.partial(logic._execution.consume, timeout=0.2)
+            logic._execution, "consume", functools.partial(logic._execution.consume, timeout=3)
         )
 
     results: list[RenameResult] = []
@@ -760,7 +760,8 @@ async def test_a_stopped_rename_still_offers_undo(
             )
         )
         if not by_timeout:
-            await asyncio.sleep(0.2)
+            while not list(tmp_path.glob("new*")):
+                await asyncio.sleep(0.01)
             await logic._on_cancel(None)
         await running
     finally:
@@ -769,7 +770,7 @@ async def test_a_stopped_rename_still_offers_undo(
 
     (result,) = results
     renamed = len(list(tmp_path.glob("new*")))
-    assert 0 < renamed < 50
+    assert renamed == 1
     assert len(result.renamed) == renamed
     assert any("Stopped early" in warning for warning in result.warnings)
     assert by_timeout or cancelled == [renamed]

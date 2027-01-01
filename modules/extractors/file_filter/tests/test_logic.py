@@ -733,9 +733,10 @@ async def test_non_params_payloads_are_ignored(logic: FileFilterLogic) -> None:
 async def test_a_cancelled_run_keeps_undo_and_leaves_no_partial_archive(
     logic: FileFilterLogic, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: OutputMode
 ) -> None:
-    import time
+    import threading
 
     from core.event_bus import event_bus
+    from core.sandbox import stop_event
     from modules.extractors.file_filter.constants import EVENT_DONE
 
     source, out = tmp_path / "src", tmp_path / "out"
@@ -744,11 +745,14 @@ async def test_a_cancelled_run_keeps_undo_and_leaves_no_partial_archive(
         (source / f"{index:02d}.txt").write_bytes(b"x")
     real = logic._relative_target
 
-    def slow(path: Path, params: FilterParams) -> str:
-        time.sleep(0.02)
+    working = threading.Event()
+
+    def hold(path: Path, params: FilterParams) -> str:
+        working.set()
+        assert stop_event().wait(30), "the worker was never told to stop"
         return real(path, params)
 
-    monkeypatch.setattr(logic, "_relative_target", slow)
+    monkeypatch.setattr(logic, "_relative_target", hold)
     results: list[FilterResult] = []
 
     async def on_done(payload: FilterResult) -> None:
@@ -761,7 +765,8 @@ async def test_a_cancelled_run_keeps_undo_and_leaves_no_partial_archive(
                 FilterParams(source_dir=source, output_dir=out, output_mode=mode)
             )
         )
-        await asyncio.sleep(0.3)
+        while not working.is_set():
+            await asyncio.sleep(0.01)
         await logic._on_cancel(None)
         await running
     finally:
@@ -773,7 +778,7 @@ async def test_a_cancelled_run_keeps_undo_and_leaves_no_partial_archive(
         return
 
     (result,) = results
-    assert 0 < len(result.moved_pairs) < 50
-    assert len(list(source.iterdir())) == 50 - len(result.moved_pairs)
+    assert len(result.moved_pairs) == 1
+    assert len(list(source.iterdir())) == 49
     logic.undo(UndoParams(pairs=result.moved_pairs))
     assert len(list(source.iterdir())) == 50

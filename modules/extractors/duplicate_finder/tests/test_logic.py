@@ -14,7 +14,7 @@ import pytest
 from core import recycle_store
 from core.event_bus import event_bus
 from core.models import ProgressEvent
-from core.sandbox import shutdown_process_pool
+from core.sandbox import shutdown_process_pool, stop_event
 from modules.extractors.duplicate_finder import logic as dup_logic
 from modules.extractors.duplicate_finder.constants import (
     EVENT_ERROR,
@@ -757,11 +757,12 @@ async def test_a_cancelled_resolve_reports_what_it_recycled(
     groups = logic.scan(ScanParams(source_dir=root, exclude_patterns=[])).groups
     real_move = recycle_store.shutil.move
 
-    def slow_move(src: str, dst: str) -> object:
-        time.sleep(0.02)
-        return real_move(src, dst)
+    def hold_after_the_first(src: str, dst: str) -> object:
+        moved = real_move(src, dst)
+        assert stop_event().wait(30), "the worker was never told to stop"
+        return moved
 
-    monkeypatch.setattr(recycle_store.shutil, "move", slow_move)
+    monkeypatch.setattr(recycle_store.shutil, "move", hold_after_the_first)
     results: list[ResolveResult] = []
 
     async def on_done(payload: ResolveResult) -> None:
@@ -781,7 +782,8 @@ async def test_a_cancelled_resolve_reports_what_it_recycled(
 
     (result,) = results
     remaining = len(list(root.iterdir()))
-    assert 0 < result.files_deleted < 49
+    assert result.files_deleted == 1
     assert remaining == 50 - result.files_deleted
+    monkeypatch.setattr(recycle_store.shutil, "move", real_move)
     assert recycle_store.restore_batch(result.recycle_batch_id) == result.files_deleted
     assert len(list(root.iterdir())) == 50

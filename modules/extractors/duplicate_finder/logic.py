@@ -509,8 +509,8 @@ class DuplicateFinderLogic:
                     continue
                 if not self._is_identical(keep, entry.path):
                     warnings.append(
-                        f"{entry.path.name}: no longer a separate, identical copy of the "
-                        "file being kept, so it was left alone"
+                        f"{entry.path.name}: content no longer matches, or is now a link to, "
+                        "the file being kept, so it was left alone"
                     )
                     continue
                 to_delete.append(entry.path)

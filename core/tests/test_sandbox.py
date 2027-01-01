@@ -335,9 +335,9 @@ class TestWorkerStops:
 
     @staticmethod
     def _loop(steps: list[int]) -> str:
-        """Count until told to stop (or 5s), as a file-moving worker would."""
+        """Count until told to stop (or 30s), as a file-moving worker would."""
         stop = stop_event()
-        for index in range(500):
+        for index in range(3000):
             if stop.is_set():
                 return "stopped"
             steps.append(index)
@@ -370,20 +370,21 @@ class TestWorkerStops:
 
         task = SandboxTask()
         running = asyncio.create_task(
-            task.consume(execute(), self._collect, timeout=0.1 if by_timeout else 30)
+            task.consume(execute(), self._collect, timeout=1 if by_timeout else 30)
         )
         if by_timeout:
             with pytest.raises(TimeoutError):
                 await running
         else:
-            await asyncio.sleep(0.1)
+            while not steps:
+                await asyncio.sleep(0.01)
             assert await task.cancel() is True
             assert task.is_running is False
             with pytest.raises(asyncio.CancelledError):
                 await running
 
         assert kept == ["stopped"]
-        assert 0 < len(steps) < 500
+        assert 0 < len(steps) < 3000
 
     async def test_an_uncooperative_worker_is_abandoned_after_the_grace_period(
         self, monkeypatch: pytest.MonkeyPatch
