@@ -345,9 +345,12 @@ async def test_execute_skips_large_files(
 
 @pytest.mark.asyncio()
 async def test_execute_records_real_run_statistics(
-    logic: LLMPackagerLogic, temp_project: Path, tmp_path: Path
+    logic: LLMPackagerLogic, temp_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The result must carry real counts, not placeholder zeros."""
+    monkeypatch.setattr(
+        "modules.extractors.llm_packager.logic.vocabulary_is_available", lambda: True
+    )
     params = PackageParams(
         source_dir=temp_project,
         extensions=[".py"],
@@ -397,9 +400,12 @@ async def test_execute_counts_skipped_files(
 
 @pytest.mark.asyncio()
 async def test_result_is_published_on_the_event_bus(
-    logic: LLMPackagerLogic, temp_project: Path, tmp_path: Path
+    logic: LLMPackagerLogic, temp_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The UI learns the run statistics only through the done event."""
+    monkeypatch.setattr(
+        "modules.extractors.llm_packager.logic.vocabulary_is_available", lambda: True
+    )
     from core.event_bus import event_bus
     from modules.extractors.llm_packager.constants import EVENT_DONE
     from modules.extractors.llm_packager.models import PackageResult
