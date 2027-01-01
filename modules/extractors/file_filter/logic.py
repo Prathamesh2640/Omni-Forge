@@ -25,7 +25,14 @@ import pathspec
 from core.event_bus import event_bus
 from core.logger import get_logger
 from core.models import ProgressEvent
-from core.sandbox import SandboxTask, run_in_thread, run_reporting_progress
+from core.sandbox import (
+    OperationStoppedError,
+    SandboxTask,
+    raise_if_stopped,
+    run_in_thread,
+    run_reporting_progress,
+    stop_event,
+)
 from modules.extractors.file_filter.constants import (
     ARCHIVE_NAME_TEMPLATE,
     COPY_DIR_TEMPLATE,
@@ -130,7 +137,7 @@ class FileFilterLogic:
         the UI, so the execute handler can stay quiet about a deliberate
         user action (RFC 0003).
         """
-        if self._execution.request_cancel():
+        if await self._execution.cancel():
             logger.info("file_filter.cancel_requested")
             await event_bus.publish(EVENT_CANCELLED, None)
 
@@ -160,14 +167,22 @@ class FileFilterLogic:
                 EVENT_ERROR,
                 f"The operation exceeded {DEFAULT_EXECUTION_TIMEOUT_SECONDS}s and was stopped.",
             )
+            await self._publish_partial_result()
         except asyncio.CancelledError:
             # This handler task is itself the cancellation target and the cancel
             # handler has already told the UI, so a deliberate user action is
             # kept out of the error log.
             logger.info("file_filter.cancelled")
+            # Files already handled must stay undoable.
+            await self._publish_partial_result()
         except Exception as exc:
             logger.error("file_filter.execute_failed", exc_info=exc)
             await event_bus.publish(EVENT_ERROR, str(exc))
+
+    async def _publish_partial_result(self) -> None:
+        """Publish what a stopped run already did, so the UI can offer undo."""
+        if self._last_result is not None:
+            await event_bus.publish(EVENT_DONE, self._last_result)
 
     async def _on_undo(self, payload: Any) -> None:
         """Reverse a completed Move run at the UI's request.
@@ -375,33 +390,35 @@ class FileFilterLogic:
         timestamp = datetime.datetime.now().strftime(TIMESTAMP_FORMAT)
         stem = params.source_dir.name or "root"
 
-        if params.output_mode is OutputMode.MANIFEST:
-            outputs, written, warnings, moved = await run_in_thread(
-                self._write_manifest, selected, params, output_dir, stem, timestamp
+        writer = {
+            OutputMode.MANIFEST: self._write_manifest,
+            OutputMode.ZIP: self._write_archive,
+        }.get(params.output_mode, self._write_files)
+
+        def work() -> FilterResult:
+            """Write the output, keeping the result even if stopped midway."""
+            outputs, written, warnings, moved = writer(
+                selected, params, output_dir, stem, timestamp
             )
-        elif params.output_mode is OutputMode.ZIP:
-            outputs, written, warnings, moved = await run_in_thread(
-                self._write_archive, selected, params, output_dir, stem, timestamp
+            self._last_result = FilterResult(
+                output_mode=params.output_mode,
+                output_paths=outputs,
+                files_matched=len(selected),
+                files_written=written,
+                total_bytes=total_bytes,
+                moved_pairs=moved,
+                detail=self._summarise(params.output_mode, written, len(selected)),
+                warnings=warnings,
             )
-        else:
-            outputs, written, warnings, moved = await run_in_thread(
-                self._write_files, selected, params, output_dir, stem, timestamp
-            )
+            return self._last_result
+
+        result: FilterResult = await run_in_thread(work, must_finish=True)
+        outputs, written = result.output_paths, result.files_written
 
         yield ProgressEvent(
             percent=PROGRESS_WORK_END, message=f"Wrote {written} files."
         )
 
-        self._last_result = FilterResult(
-            output_mode=params.output_mode,
-            output_paths=outputs,
-            files_matched=len(selected),
-            files_written=written,
-            total_bytes=total_bytes,
-            moved_pairs=moved,
-            detail=self._summarise(params.output_mode, written, len(selected)),
-            warnings=warnings,
-        )
         logger.info(
             "file_filter.done — mode=%s matched=%d written=%d",
             params.output_mode.value,
@@ -410,7 +427,7 @@ class FileFilterLogic:
         )
         yield ProgressEvent(
             percent=PROGRESS_COMPLETE,
-            message=self._last_result.detail,
+            message=result.detail,
             output_path=outputs[0] if outputs else None,
         )
 
@@ -445,8 +462,14 @@ class FileFilterLogic:
         warnings: list[str] = []
         written = 0
         moved: list[MovedPair] = []
+        stop = stop_event()
 
-        for source in selected:
+        for index, source in enumerate(selected):
+            if stop.is_set():
+                warnings.append(
+                    f"Stopped early: {len(selected) - index} files were not processed"
+                )
+                break
             destination = target_root / self._relative_target(source, params)
             try:
                 destination.parent.mkdir(parents=True, exist_ok=True)
@@ -489,18 +512,24 @@ class FileFilterLogic:
         warnings: list[str] = []
         written = 0
 
-        with zipfile.ZipFile(
-            target, "w", compression=zipfile.ZIP_DEFLATED
-        ) as archive:
-            for source in selected:
-                try:
-                    archive.write(source, self._relative_target(source, params))
-                    written += 1
-                except OSError as exc:
-                    warnings.append(f"{source.name}: {exc}")
-                    logger.warning(
-                        "file_filter.zip_failed — path=%s", source, exc_info=exc
-                    )
+        try:
+            with zipfile.ZipFile(
+                target, "w", compression=zipfile.ZIP_DEFLATED
+            ) as archive:
+                for source in selected:
+                    raise_if_stopped()
+                    try:
+                        archive.write(source, self._relative_target(source, params))
+                        written += 1
+                    except OSError as exc:
+                        warnings.append(f"{source.name}: {exc}")
+                        logger.warning(
+                            "file_filter.zip_failed — path=%s", source, exc_info=exc
+                        )
+        except OperationStoppedError:
+            # A partial archive is indistinguishable from a complete one.
+            target.unlink(missing_ok=True)
+            raise
 
         return [target], written, warnings, []
 

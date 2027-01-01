@@ -32,6 +32,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from core.logger import get_logger
+from core.sandbox import stop_event
 from shared.constants import (
     RECYCLE_BATCH_ID_FORMAT,
     RECYCLE_DIR,
@@ -43,6 +44,10 @@ from shared.constants import (
 from shared.file_utils import directory_size, unique_destination
 
 logger = get_logger(__name__)
+
+#: Batches still being filled by this process. They are kept out of
+#: :func:`list_batches` so nobody restores or deletes one mid-move.
+_batches_in_progress: set[str] = set()
 
 
 class RecycledEntry(BaseModel):
@@ -234,14 +239,22 @@ def _is_valid_store_path(stored_path: Path, batch_id: str) -> bool:
 
 
 def _write_manifest(batch: RecycleBatch) -> None:
-    """Persist *batch* to its manifest file."""
-    _manifest_path(batch.batch_id).write_text(
-        batch.model_dump_json(indent=2), encoding="utf-8"
-    )
+    """Persist *batch* to its manifest file, replacing it atomically."""
+    path = _manifest_path(batch.batch_id)
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        handle.write(batch.model_dump_json(indent=2))
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, path)
 
 
 def read_batch(batch_id: str) -> RecycleBatch | None:
     """Load a batch by ID.
+
+    The manifest is written before anything is moved, so after a crash it can
+    list files that never left their original location. Those are dropped here:
+    nothing is stored for them, so there is nothing to restore.
 
     Args:
         batch_id: The batch identifier.
@@ -251,10 +264,16 @@ def read_batch(batch_id: str) -> RecycleBatch | None:
     """
     path = _manifest_path(batch_id)
     try:
-        return RecycleBatch.model_validate_json(path.read_text(encoding="utf-8"))
+        batch = RecycleBatch.model_validate_json(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         logger.warning("recycle.manifest_unreadable — batch=%s reason=%s", batch_id, exc)
         return None
+    batch.entries = [
+        entry
+        for entry in batch.entries
+        if os.path.lexists(entry.stored_path) or not os.path.lexists(entry.original_path)
+    ]
+    return batch
 
 
 def recycle_paths(
@@ -265,6 +284,14 @@ def recycle_paths(
 
     Paths that do not exist are skipped. Each entry is measured before the
     move so the batch can report how much space is recoverable.
+
+    The full manifest is written before the first move. Whether an entry has
+    been moved yet is then always answered by the disk itself (see
+    :func:`read_batch`), so a crash at any point leaves every moved file
+    restorable without rewriting the manifest for each of thousands of files.
+
+    When the surrounding operation is cancelled or times out, the move stops
+    between entries and the batch holds what was moved up to then.
 
     Args:
         paths: Files and/or directories to recycle.
@@ -279,7 +306,8 @@ def recycle_paths(
         The created batch. It has no entries when nothing existed to move.
 
     Raises:
-        OSError: When the batch directory cannot be created.
+        OSError: When the batch directory or its manifest cannot be created.
+            Nothing has been moved in that case.
     """
     created_at = _utc_now()
     batch_id = created_at.strftime(RECYCLE_BATCH_ID_FORMAT)
@@ -291,39 +319,54 @@ def recycle_paths(
     # Materialised so the progress callback can report a real denominator.
     sources = list(paths)
     total = len(sources)
+    planned: dict[int, RecycledEntry] = {}
 
     for index, source in enumerate(sources):
-        if on_progress is not None:
-            on_progress(index + 1, total)
         if not source.exists():
             logger.debug("recycle.skip_missing — path=%s", source)
             continue
-
-        is_directory = source.is_dir()
         size_bytes, _ = directory_size(source)
-        original_path = source.resolve()
         # Resolved before the move, while the source still exists to be stat'd.
         payload = _payload_dir_in(recycle_root_for(source), batch_id)
-        stored_path = payload / f"{index:03d}_{source.name}"
-
-        try:
-            payload.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(source), str(stored_path))
-        except OSError as exc:
-            # One unmovable entry must not abandon the rest of the batch.
-            logger.error("recycle.move_failed — path=%s", source, exc_info=exc)
-            continue
-
-        batch.entries.append(
-            RecycledEntry(
-                original_path=original_path,
-                stored_path=stored_path,
-                size_bytes=size_bytes,
-                is_directory=is_directory,
-            )
+        planned[index] = RecycledEntry(
+            original_path=source.resolve(),
+            stored_path=payload / f"{index:03d}_{source.name}",
+            size_bytes=size_bytes,
+            is_directory=source.is_dir(),
         )
 
-    _write_manifest(batch)
+    stop = stop_event()
+    _batches_in_progress.add(batch_id)
+    try:
+        _write_manifest(batch.model_copy(update={"entries": list(planned.values())}))
+
+        for index, source in enumerate(sources):
+            if stop.is_set():
+                logger.info("recycle.stopped — batch=%s remaining=%d", batch_id, total - index)
+                break
+            if on_progress is not None:
+                on_progress(index + 1, total)
+            entry = planned.get(index)
+            if entry is None:
+                continue
+            try:
+                entry.stored_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(source), str(entry.stored_path))
+            except OSError as exc:
+                # One unmovable entry must not abandon the rest of the batch.
+                logger.error("recycle.move_failed — path=%s", source, exc_info=exc)
+                continue
+            batch.entries.append(entry)
+
+        try:
+            _write_manifest(batch)
+        except OSError as exc:
+            # The files are already moved and the first manifest covers them
+            # all, so this must not turn a finished run into a failure.
+            logger.warning("recycle.manifest_trim_failed — batch=%s", batch_id, exc_info=exc)
+    finally:
+        _batches_in_progress.discard(batch_id)
+
     logger.info(
         "recycle.batch_created — batch=%s entries=%d bytes=%d",
         batch_id,
@@ -405,7 +448,9 @@ def list_batches() -> list[RecycleBatch]:
     batches = [
         batch
         for entry in root.iterdir()
-        if entry.is_dir() and (batch := read_batch(entry.name)) is not None
+        if entry.is_dir()
+        and entry.name not in _batches_in_progress
+        and (batch := read_batch(entry.name)) is not None
     ]
     batches.sort(key=lambda b: b.created_at, reverse=True)
     return batches

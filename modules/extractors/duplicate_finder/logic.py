@@ -20,6 +20,8 @@ from __future__ import annotations
 import asyncio
 import datetime
 import filecmp
+import os
+import stat
 import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
@@ -36,8 +38,10 @@ from core.recycle_store import recycle_paths
 from core.sandbox import (
     SandboxTask,
     get_process_pool,
+    raise_if_stopped,
     run_in_thread,
     run_reporting_progress,
+    stop_event,
 )
 from modules.extractors.duplicate_finder.constants import (
     EVENT_CANCEL,
@@ -88,6 +92,24 @@ def _hash_path(path: Path) -> str | None:
         return hash_file(path)
     except OSError:
         return None
+
+
+#: Windows' tag for junctions and volume mount points. ``stat`` only defines it
+#: on Windows, and ``Path.is_junction`` needs Python 3.12.
+_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+
+
+def _is_link(path: Path) -> bool:
+    """Return True when *path* is a symlink or a Windows junction.
+
+    Raises:
+        OSError: When *path* cannot be inspected.
+    """
+    info = path.lstat()
+    return (
+        stat.S_ISLNK(info.st_mode)
+        or getattr(info, "st_reparse_tag", 0) == _REPARSE_TAG_MOUNT_POINT
+    )
 
 
 class DuplicateFinderLogic:
@@ -152,7 +174,7 @@ class DuplicateFinderLogic:
         the UI, so the execute handler can stay quiet about a deliberate
         user action (RFC 0003).
         """
-        if self._execution.request_cancel():
+        if await self._execution.cancel():
             logger.info("duplicate_finder.cancel_requested")
             await event_bus.publish(EVENT_CANCELLED, None)
 
@@ -182,14 +204,22 @@ class DuplicateFinderLogic:
                 EVENT_ERROR,
                 f"The operation exceeded {DEFAULT_EXECUTION_TIMEOUT_SECONDS}s and was stopped.",
             )
+            await self._publish_partial_result()
         except asyncio.CancelledError:
             # This handler task is itself the cancellation target and the cancel
             # handler has already told the UI, so a deliberate user action is
             # kept out of the error log.
             logger.info("duplicate_finder.cancelled")
+            # Files already handled must stay undoable.
+            await self._publish_partial_result()
         except Exception as exc:
             logger.error("duplicate_finder.execute_failed", exc_info=exc)
             await event_bus.publish(EVENT_ERROR, str(exc))
+
+    async def _publish_partial_result(self) -> None:
+        """Publish what a stopped run already did, so the UI can offer undo."""
+        if self._last_result is not None:
+            await event_bus.publish(EVENT_DONE, self._last_result)
 
     # ─── Scanning ─────────────────────────────────────────────────────────────
 
@@ -211,11 +241,19 @@ class DuplicateFinderLogic:
 
         size_buckets: dict[int, list[Path]] = defaultdict(list)
         total_files = 0
+        seen_files: set[tuple[int, int]] = set()
         for path in candidates:
             try:
-                size = path.stat().st_size
+                info = path.stat()
             except OSError:
                 continue
+            # Hard links are one file under several names: removing a name frees
+            # nothing. An inode of 0 means the filesystem does not report one.
+            identity = (info.st_dev, info.st_ino)
+            if info.st_ino and identity in seen_files:
+                continue
+            seen_files.add(identity)
+            size = info.st_size
             if size < params.min_size_bytes:
                 continue
             size_buckets[size].append(path)
@@ -268,6 +306,10 @@ class DuplicateFinderLogic:
     def _walk(self, root: Path, exclude_patterns: list[str]) -> list[Path]:
         """List every file under *root* that survives the exclude patterns.
 
+        Symlinks and junctions are never followed or listed. They hash the same
+        as their target, so treating one as a copy could recycle the only real
+        file and leave a dangling link behind.
+
         Args:
             root: Directory to walk.
             exclude_patterns: Gitignore-style patterns to skip.
@@ -278,19 +320,30 @@ class DuplicateFinderLogic:
         spec = pathspec.PathSpec.from_lines("gitignore", exclude_patterns)
         matched: list[Path] = []
 
-        for path in root.rglob("*"):
-            try:
-                if not path.is_file():
+        for current, dirnames, filenames in os.walk(root):
+            folder = Path(current)
+            dirnames[:] = [name for name in dirnames if self._is_plain(folder / name)]
+            for name in filenames:
+                path = folder / name
+                try:
+                    if not self._is_plain(path) or not path.is_file():
+                        continue
+                    relative = path.relative_to(root)
+                except (OSError, ValueError):
                     continue
-                relative = path.relative_to(root)
-            except (OSError, ValueError):
-                continue
-            if spec.match_file(str(relative).replace("\\", "/")):
-                continue
-            matched.append(path)
+                if spec.match_file(str(relative).replace("\\", "/")):
+                    continue
+                matched.append(path)
 
         matched.sort()
         return matched
+
+    def _is_plain(self, path: Path) -> bool:
+        """Return True when *path* is readable and is not a link of any kind."""
+        try:
+            return not _is_link(path)
+        except OSError:
+            return False
 
     def _hash_all(self, paths: list[Path]) -> dict[str, str]:
         """Hash every candidate, in parallel once there are enough of them.
@@ -347,13 +400,13 @@ class DuplicateFinderLogic:
             The entry, or ``None`` when the file can no longer be stat'd.
         """
         try:
-            stat = path.stat()
+            info = path.stat()
         except OSError:
             return None
         return DuplicateFile(
             path=path,
-            size_bytes=stat.st_size,
-            modified_at=datetime.datetime.fromtimestamp(stat.st_mtime, tz=datetime.UTC),
+            size_bytes=info.st_size,
+            modified_at=datetime.datetime.fromtimestamp(info.st_mtime, tz=datetime.UTC),
         )
 
     # ─── Resolution ───────────────────────────────────────────────────────────
@@ -397,26 +450,32 @@ class DuplicateFinderLogic:
                 )
             )
 
-        batch = await run_reporting_progress(
-            lambda report: recycle_paths(to_delete, report), relay
-        )
+        def work(report: Callable[[int, int], None]) -> ResolveResult:
+            """Recycle, keeping the result even if the run is stopped midway."""
+            batch = recycle_paths(to_delete, report)
+            left = len(to_delete) - batch.entry_count
+            if stop_event().is_set() and left:
+                warnings.append(f"Stopped early: {left} files were not recycled")
+            self._last_result = ResolveResult(
+                files_deleted=batch.entry_count,
+                bytes_pending_release=sum(entry.size_bytes for entry in batch.entries),
+                recycle_batch_id=batch.batch_id,
+                warnings=warnings,
+            )
+            return self._last_result
+
+        result: ResolveResult = await run_reporting_progress(work, relay, must_finish=True)
         for event in moves:
             yield event
 
-        self._last_result = ResolveResult(
-            files_deleted=batch.entry_count,
-            bytes_pending_release=sum(entry.size_bytes for entry in batch.entries),
-            recycle_batch_id=batch.batch_id,
-            warnings=warnings,
-        )
         logger.info(
             "duplicate_finder.resolved — groups=%d deleted=%d pending=%d",
             len(params.groups),
-            self._last_result.files_deleted,
-            self._last_result.bytes_pending_release,
+            result.files_deleted,
+            result.bytes_pending_release,
         )
         yield ProgressEvent(
-            percent=PROGRESS_COMPLETE, message=self._summarise(self._last_result)
+            percent=PROGRESS_COMPLETE, message=self._summarise(result)
         )
 
     def _plan_deletions(self, params: ResolveParams) -> tuple[list[Path], list[str]]:
@@ -445,12 +504,13 @@ class DuplicateFinderLogic:
                 )
                 continue
             for entry in group.files:
+                raise_if_stopped()
                 if entry.path == keep:
                     continue
                 if not self._is_identical(keep, entry.path):
                     warnings.append(
-                        f"{entry.path.name}: content no longer matches the file being "
-                        "kept, so it was left alone"
+                        f"{entry.path.name}: content no longer matches, or is now a link to, "
+                        "the file being kept, so it was left alone"
                     )
                     continue
                 to_delete.append(entry.path)
@@ -464,17 +524,20 @@ class DuplicateFinderLogic:
         for speed, not collision resistance. Deleting a file is irreversible
         from the user's point of view, so the survivor and each condemned file
         are compared directly before anything is removed — cheap insurance
-        against both a hash collision and a file edited since the scan.
+        against both a hash collision and a file edited since the scan. Two
+        names for one file (one became a link since the scan) never qualify.
 
         Args:
             keep: The file that will survive.
             candidate: The file about to be deleted.
 
         Returns:
-            True when the two files have identical contents.
+            True when they are separate files with identical contents.
         """
         try:
-            return filecmp.cmp(keep, candidate, shallow=False)
+            return not keep.samefile(candidate) and filecmp.cmp(
+                keep, candidate, shallow=False
+            )
         except OSError as exc:
             # Unreadable means unverifiable, and unverifiable means untouched.
             logger.warning(

@@ -307,6 +307,11 @@ class TestRename:
                 raise OSError("locked by another process")
             return real_rename(self, target)
 
+        def no_hard_links(*_a: object) -> None:
+            raise OSError(errno.EPERM, "hard links not supported")
+
+        # POSIX renames through a hard link first; send it down the same path.
+        monkeypatch.setattr(os, "link", no_hard_links)
         monkeypatch.setattr(Path, "rename", flaky)
         result = logic.rename(_params(project))
 
@@ -711,3 +716,69 @@ class TestNonClobberingRename:
             logic._rename_without_clobbering(source, root / "b.txt")
 
         assert source.is_file()  # nothing lost when the cause is unknown
+
+
+@pytest.mark.asyncio()
+@pytest.mark.parametrize("by_timeout", [False, True])
+async def test_a_stopped_rename_still_offers_undo(
+    logic: BulkRenamerLogic,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    by_timeout: bool,
+) -> None:
+    """Files renamed before the stop must reach the UI with their undo pairs."""
+    import functools
+
+    from core.sandbox import stop_event
+    from modules.extractors.bulk_renamer.constants import EVENT_CANCELLED, EVENT_DONE
+
+    for index in range(50):
+        (tmp_path / f"old{index:02d}.txt").write_bytes(b"x")
+    real = logic._rename_without_clobbering
+
+    def hold_after_the_first(source: Path, destination: Path) -> None:
+        real(source, destination)
+        assert stop_event().wait(30), "the worker was never told to stop"
+
+    monkeypatch.setattr(logic, "_rename_without_clobbering", hold_after_the_first)
+    if by_timeout:
+        monkeypatch.setattr(
+            logic._execution, "consume", functools.partial(logic._execution.consume, timeout=3)
+        )
+
+    results: list[RenameResult] = []
+    cancelled: list[int] = []
+
+    async def on_done(payload: RenameResult) -> None:
+        results.append(payload)
+
+    async def on_cancelled(_payload: object) -> None:
+        # Files must no longer be moving once the UI hears "cancelled".
+        cancelled.append(len(list(tmp_path.glob("new*"))))
+
+    event_bus.subscribe(EVENT_DONE, on_done)
+    event_bus.subscribe(EVENT_CANCELLED, on_cancelled)
+    try:
+        running = asyncio.create_task(
+            logic._on_execute(
+                RenameParams(source_dir=tmp_path, pattern="old", replacement="new")
+            )
+        )
+        if not by_timeout:
+            while not list(tmp_path.glob("new*")):
+                await asyncio.sleep(0.01)
+            await logic._on_cancel(None)
+        await running
+    finally:
+        event_bus.unsubscribe(EVENT_DONE, on_done)
+        event_bus.unsubscribe(EVENT_CANCELLED, on_cancelled)
+
+    (result,) = results
+    renamed = len(list(tmp_path.glob("new*")))
+    assert renamed == 1
+    assert len(result.renamed) == renamed
+    assert any("Stopped early" in warning for warning in result.warnings)
+    assert by_timeout or cancelled == [renamed]
+
+    logic.undo(UndoParams(pairs=result.renamed))
+    assert len(list(tmp_path.glob("old*"))) == 50

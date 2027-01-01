@@ -13,9 +13,11 @@ event loop so it can yield ProgressEvents directly to the UI.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import ProcessPoolExecutor
+from contextvars import ContextVar
 from typing import Any
 
 from core.logger import get_logger
@@ -24,6 +26,7 @@ from shared.constants import (
     DEFAULT_EXECUTION_TIMEOUT_SECONDS,
     PROGRESS_QUEUE_POLL_SECONDS,
     WATCHDOG_STALL_SECONDS,
+    WORKER_STOP_GRACE_SECONDS,
 )
 
 logger = get_logger(__name__)
@@ -32,6 +35,36 @@ logger = get_logger(__name__)
 #: Created on first use rather than at import time so a module that never
 #: needs real parallelism never pays a single worker-process spawn cost.
 _process_pool: ProcessPoolExecutor | None = None
+
+#: The stop signal for the worker thread currently running. ``asyncio.to_thread``
+#: copies the context into the thread, so a worker reads its own event here
+#: without every function in between having to pass it along.
+_stop_event: ContextVar[threading.Event | None] = ContextVar("stop_event", default=None)
+
+
+class OperationStoppedError(Exception):
+    """Raised inside a worker thread that was asked to stop."""
+
+
+def stop_event() -> threading.Event:
+    """Return the event set when this worker's operation is cancelled or times out.
+
+    A thread cannot be killed from outside, so any worker that loops over files
+    or waits on a subprocess must check this between steps. Outside
+    :func:`run_in_thread` the returned event is simply never set. A thread the
+    worker starts itself does not inherit it; pass the event in explicitly.
+    """
+    return _stop_event.get() or threading.Event()
+
+
+def raise_if_stopped() -> None:
+    """Abort the current worker if its operation was cancelled or timed out.
+
+    Raises:
+        OperationStoppedError: When a stop was requested.
+    """
+    if stop_event().is_set():
+        raise OperationStoppedError("The operation was stopped.")
 
 
 class SandboxTask:
@@ -49,6 +82,8 @@ class SandboxTask:
         self._consuming: asyncio.Task[Any] | None = None
         #: When the most recent ProgressEvent arrived, for the stall watchdog.
         self._last_progress: float = 0.0
+        self._idle = asyncio.Event()
+        self._idle.set()
 
     @property
     def is_running(self) -> bool:
@@ -93,6 +128,7 @@ class SandboxTask:
             asyncio.CancelledError: When :meth:`request_cancel` was called.
         """
         self._consuming = asyncio.current_task()
+        self._idle.clear()
         self._last_progress = time.monotonic()
 
         async def _drive() -> None:
@@ -102,10 +138,12 @@ class SandboxTask:
 
         watchdog = asyncio.create_task(self._watch_for_stall())
         try:
-            await asyncio.wait_for(_drive(), timeout=timeout)
+            async with asyncio.timeout(timeout):
+                await _drive()
         finally:
             watchdog.cancel()
             self._consuming = None
+            self._idle.set()
 
     async def _watch_for_stall(self, stall_seconds: float | None = None) -> None:
         """Log a warning whenever progress goes quiet for too long.
@@ -141,8 +179,43 @@ class SandboxTask:
         logger.info("sandbox.cancel_requested")
         return True
 
+    async def cancel(self) -> bool:
+        """Cancel the in-flight :meth:`consume` and wait until it has stopped.
 
-async def run_in_thread(func: Callable[..., Any], *args: Any) -> Any:
+        Waiting matters: reporting "cancelled" while a worker is still moving
+        files would let the user start a second run on top of the first.
+
+        Returns:
+            True when there was something running to cancel.
+        """
+        if not self.request_cancel():
+            return False
+        await self._idle.wait()
+        return True
+
+
+async def _wait_until_done(future: asyncio.Future[Any], timeout: float | None) -> None:
+    """Wait for *future* to finish, ignoring further cancellation meanwhile.
+
+    Args:
+        future: What to wait for. Its result or exception is not raised.
+        timeout: Seconds to wait, or ``None`` for as long as it takes.
+    """
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while not future.done():
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            return
+        try:
+            await asyncio.wait({future}, timeout=remaining)
+        except asyncio.CancelledError:
+            # Already stopping; the caller re-raises the original cancellation.
+            continue
+
+
+async def run_in_thread(
+    func: Callable[..., Any], *args: Any, must_finish: bool = False
+) -> Any:
     """Run a blocking callable in a thread pool without blocking the event loop.
 
     Use this inside ``execute()`` for blocking I/O — file reads, subprocess
@@ -153,17 +226,40 @@ async def run_in_thread(func: Callable[..., Any], *args: Any) -> Any:
     Args:
         func: Synchronous callable to execute in a thread.
         *args: Positional arguments forwarded to *func*.
+        must_finish: Set for work that moves the user's files. On cancellation
+            the wait for *func* to stop is then unbounded, so its record of
+            what it already moved is never lost. Other work is abandoned after
+            :data:`~shared.constants.WORKER_STOP_GRACE_SECONDS`.
 
     Returns:
         The return value of *func*.
+
+    On cancellation (including a timeout) the worker's :func:`stop_event` is
+    set, and the cancellation is re-raised once the worker has stopped.
     """
-    return await asyncio.to_thread(func, *args)
+    stop = threading.Event()
+    token = _stop_event.set(stop)
+    try:
+        worker = asyncio.ensure_future(asyncio.to_thread(func, *args))
+    finally:
+        _stop_event.reset(token)
+    # Marks the exception as retrieved when nobody is left to await the worker.
+    worker.add_done_callback(lambda done: done.cancelled() or done.exception())
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        stop.set()
+        await _wait_until_done(worker, None if must_finish else WORKER_STOP_GRACE_SECONDS)
+        if not worker.done():
+            logger.warning("sandbox.worker_abandoned — did not stop when asked")
+        raise
 
 
 async def run_reporting_progress(
     work: Callable[[Callable[..., None]], Any],
     publish: Callable[..., Awaitable[None]],
     poll_seconds: float = PROGRESS_QUEUE_POLL_SECONDS,
+    must_finish: bool = False,
 ) -> Any:
     """Run blocking *work* in a thread, relaying its progress as it goes.
 
@@ -188,6 +284,7 @@ async def run_reporting_progress(
         publish: Awaited with whatever arguments *work* passed to its callback.
         poll_seconds: Obsolete and ignored — the drain is no longer polled.
             Retained so existing call sites keep working.
+        must_finish: As for :func:`run_in_thread`.
 
     Returns:
         Whatever *work* returned.
@@ -200,15 +297,21 @@ async def run_reporting_progress(
         """Hand one progress report to the event loop from the worker thread."""
         loop.call_soon_threadsafe(updates.put_nowait, payload)
 
-    task = asyncio.create_task(run_in_thread(work, report))
+    task = asyncio.create_task(run_in_thread(work, report, must_finish=must_finish))
     # The worker makes every report() call before it returns, so those
     # call_soon_threadsafe callbacks are already queued on the loop by the time
     # this done-callback runs. The sentinel therefore always arrives last.
     task.add_done_callback(lambda _task: updates.put_nowait(None))
 
-    while (payload := await updates.get()) is not None:
-        await publish(*payload)
-    return await task
+    try:
+        while (payload := await updates.get()) is not None:
+            await publish(*payload)
+        return await task
+    except BaseException:
+        # Cancelling this coroutine does not reach the separate task by itself.
+        task.cancel()
+        await _wait_until_done(task, None)
+        raise
 
 
 def get_process_pool() -> ProcessPoolExecutor:

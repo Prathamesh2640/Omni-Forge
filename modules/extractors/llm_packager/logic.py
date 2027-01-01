@@ -133,7 +133,7 @@ class LLMPackagerLogic:
         the UI, so the execute handler can stay quiet about a deliberate
         user action (RFC 0003).
         """
-        if self._execution.request_cancel():
+        if await self._execution.cancel():
             logger.info("llm_packager.cancel_requested")
             await event_bus.publish(EVENT_CANCELLED, None)
 
@@ -513,7 +513,9 @@ class LLMPackagerLogic:
                     "llm_packager.tiktoken_unavailable — reason=%s", fallback_exc
                 )
                 return self._approximate_tokens(text), True
-        return len(enc.encode(text)), False
+        # Packed source may literally contain markers such as <|endoftext|>;
+        # by default tiktoken raises on them instead of counting plain text.
+        return len(enc.encode(text, disallowed_special=())), False
 
     def _approximate_tokens(self, text: str) -> int:
         """Estimate a token count from character length.

@@ -724,3 +724,61 @@ async def test_non_params_payloads_are_ignored(logic: FileFilterLogic) -> None:
     await logic._on_scan({"source_dir": "/tmp"})
     await logic._on_execute({"source_dir": "/tmp"})
     assert logic._last_result is None
+
+
+# ─── Cancellation ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("mode", [OutputMode.MOVE, OutputMode.ZIP])
+async def test_a_cancelled_run_keeps_undo_and_leaves_no_partial_archive(
+    logic: FileFilterLogic, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: OutputMode
+) -> None:
+    import threading
+
+    from core.event_bus import event_bus
+    from core.sandbox import stop_event
+    from modules.extractors.file_filter.constants import EVENT_DONE
+
+    source, out = tmp_path / "src", tmp_path / "out"
+    source.mkdir()
+    for index in range(50):
+        (source / f"{index:02d}.txt").write_bytes(b"x")
+    real = logic._relative_target
+
+    working = threading.Event()
+
+    def hold(path: Path, params: FilterParams) -> str:
+        working.set()
+        assert stop_event().wait(30), "the worker was never told to stop"
+        return real(path, params)
+
+    monkeypatch.setattr(logic, "_relative_target", hold)
+    results: list[FilterResult] = []
+
+    async def on_done(payload: FilterResult) -> None:
+        results.append(payload)
+
+    event_bus.subscribe(EVENT_DONE, on_done)
+    try:
+        running = asyncio.create_task(
+            logic._on_execute(
+                FilterParams(source_dir=source, output_dir=out, output_mode=mode)
+            )
+        )
+        while not working.is_set():
+            await asyncio.sleep(0.01)
+        await logic._on_cancel(None)
+        await running
+    finally:
+        event_bus.unsubscribe(EVENT_DONE, on_done)
+
+    if mode is OutputMode.ZIP:
+        assert results == []
+        assert list(out.rglob("*.zip")) == []
+        return
+
+    (result,) = results
+    assert len(result.moved_pairs) == 1
+    assert len(list(source.iterdir())) == 49
+    logic.undo(UndoParams(pairs=result.moved_pairs))
+    assert len(list(source.iterdir())) == 50

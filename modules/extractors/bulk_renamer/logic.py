@@ -32,7 +32,7 @@ import pathspec
 from core.event_bus import event_bus
 from core.logger import get_logger
 from core.models import ProgressEvent
-from core.sandbox import SandboxTask, run_in_thread, run_reporting_progress
+from core.sandbox import SandboxTask, run_in_thread, run_reporting_progress, stop_event
 from modules.extractors.bulk_renamer.constants import (
     COUNTER_START,
     DATE_PLACEHOLDER_FORMAT,
@@ -116,7 +116,7 @@ class BulkRenamerLogic:
         the UI, so the execute handler can stay quiet about a deliberate
         user action (RFC 0003).
         """
-        if self._execution.request_cancel():
+        if await self._execution.cancel():
             logger.info("bulk_renamer.cancel_requested")
             await event_bus.publish(EVENT_CANCELLED, None)
 
@@ -146,14 +146,22 @@ class BulkRenamerLogic:
                 EVENT_ERROR,
                 f"The operation exceeded {DEFAULT_EXECUTION_TIMEOUT_SECONDS}s and was stopped.",
             )
+            await self._publish_partial_result()
         except asyncio.CancelledError:
             # This handler task is itself the cancellation target and the cancel
             # handler has already told the UI, so a deliberate user action is
             # kept out of the error log.
             logger.info("bulk_renamer.cancelled")
+            # Files already handled must stay undoable.
+            await self._publish_partial_result()
         except Exception as exc:
             logger.error("bulk_renamer.execute_failed", exc_info=exc)
             await event_bus.publish(EVENT_ERROR, str(exc))
+
+    async def _publish_partial_result(self) -> None:
+        """Publish what a stopped run already did, so the UI can offer undo."""
+        if self._last_result is not None:
+            await event_bus.publish(EVENT_DONE, self._last_result)
 
     # ─── Preview ──────────────────────────────────────────────────────────────
 
@@ -356,8 +364,12 @@ class BulkRenamerLogic:
         warnings: list[str] = []
         claimed: set[Path] = set()
         total = len(entries)
+        stop = stop_event()
 
         for done, entry in enumerate(entries, start=1):
+            if stop.is_set():
+                warnings.append(f"Stopped early: {total - done + 1} files were not processed")
+                break
             if on_progress is not None:
                 on_progress(done, total)
             if not entry.would_rename:
@@ -537,7 +549,9 @@ class BulkRenamerLogic:
         """
         if isinstance(params, UndoParams):
             yield ProgressEvent(percent=PROGRESS_START, message="Undoing the last rename…")
-            result = await run_in_thread(self.undo, params)
+            # Not interruptible: stopping halfway would drop the pairs that are
+            # still to be reversed.
+            result = await run_in_thread(self.undo, params, must_finish=True)
             self._last_result = result
             yield ProgressEvent(percent=PROGRESS_COMPLETE, message=self._summarise(result))
             return
@@ -557,13 +571,15 @@ class BulkRenamerLogic:
                 )
             )
 
-        result = await run_reporting_progress(
-            lambda report: self.rename(params, report), relay
-        )
+        def work(report: Callable[[int, int], None]) -> RenameResult:
+            """Rename, keeping the result even if the run is stopped midway."""
+            self._last_result = self.rename(params, report)
+            return self._last_result
+
+        result = await run_reporting_progress(work, relay, must_finish=True)
         for event in queue:
             yield event
 
-        self._last_result = result
         yield ProgressEvent(percent=PROGRESS_COMPLETE, message=self._summarise(result))
 
     def _scaled(self, done: int, total: int) -> int:

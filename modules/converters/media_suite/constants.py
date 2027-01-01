@@ -78,6 +78,8 @@ THUMBNAIL_WIDTH_PX: int = 480
 # Ceiling for a single FFmpeg invocation. Long encodes are legitimate, so this
 # is generous; the watchdog exists to catch a wedged process, not a slow one.
 FFMPEG_TIMEOUT_SECONDS: int = 3600
+# How often a running encode checks whether it was cancelled or is out of time.
+FFMPEG_STOP_POLL_SECONDS: float = 0.2
 # How long to wait for the stderr reader thread to finish once FFmpeg has
 # exited. Its pipe is at EOF by then, so this only bounds a pathological case.
 STREAM_DRAIN_JOIN_SECONDS: float = 5.0

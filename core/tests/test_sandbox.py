@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from collections.abc import AsyncIterator
 from typing import Any
@@ -17,6 +18,7 @@ from core.sandbox import (
     run_in_thread,
     run_reporting_progress,
     shutdown_process_pool,
+    stop_event,
 )
 
 
@@ -326,3 +328,96 @@ class TestStallWatchdog:
         await asyncio.sleep(0.15)
 
         assert len(asyncio.all_tasks()) <= before
+
+
+class TestWorkerStops:
+    """Cancelling must stop the thread doing the work, not just the wrapper."""
+
+    @staticmethod
+    def _loop(steps: list[int]) -> str:
+        """Count until told to stop (or 30s), as a file-moving worker would."""
+        stop = stop_event()
+        for index in range(3000):
+            if stop.is_set():
+                return "stopped"
+            steps.append(index)
+            time.sleep(0.01)
+        return "ran to the end"
+
+    async def _collect(self, _event: ProgressEvent) -> None:
+        return None
+
+    @pytest.mark.parametrize("reporting", [False, True])
+    @pytest.mark.parametrize("by_timeout", [False, True])
+    async def test_the_worker_has_stopped_when_consume_returns(
+        self, reporting: bool, by_timeout: bool
+    ) -> None:
+        steps: list[int] = []
+        kept: list[str] = []
+
+        def work(*_report: Any) -> None:
+            kept.append(self._loop(steps))
+
+        async def publish(*_a: Any) -> None:
+            return None
+
+        async def execute() -> AsyncIterator[ProgressEvent]:
+            yield ProgressEvent(percent=0, message="starting")
+            if reporting:
+                await run_reporting_progress(work, publish, must_finish=True)
+            else:
+                await run_in_thread(work, must_finish=True)
+
+        task = SandboxTask()
+        running = asyncio.create_task(
+            task.consume(execute(), self._collect, timeout=1 if by_timeout else 30)
+        )
+        if by_timeout:
+            with pytest.raises(TimeoutError):
+                await running
+        else:
+            while not steps:
+                await asyncio.sleep(0.01)
+            assert await task.cancel() is True
+            assert task.is_running is False
+            with pytest.raises(asyncio.CancelledError):
+                await running
+
+        assert kept == ["stopped"]
+        assert 0 < len(steps) < 3000
+
+    async def test_an_uncooperative_worker_is_abandoned_after_the_grace_period(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(sandbox, "WORKER_STOP_GRACE_SECONDS", 0.05)
+        release = threading.Event()
+
+        async def execute() -> AsyncIterator[ProgressEvent]:
+            yield ProgressEvent(percent=0, message="starting")
+            await run_in_thread(release.wait, 10)
+
+        try:
+            started = time.monotonic()
+            with pytest.raises(TimeoutError):
+                await SandboxTask().consume(execute(), self._collect, timeout=0.05)
+            assert time.monotonic() - started < 5
+        finally:
+            release.set()
+
+    async def test_a_second_cancel_does_not_cut_the_wait_short(self) -> None:
+        kept: list[str] = []
+
+        def work() -> None:
+            stop_event().wait(5)
+            time.sleep(0.2)  # the file being moved when cancel arrived
+            kept.append("record")
+
+        running = asyncio.create_task(run_in_thread(work, must_finish=True))
+        await asyncio.sleep(0.05)
+        running.cancel()
+        await asyncio.sleep(0.05)
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+
+        assert kept == ["record"]

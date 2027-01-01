@@ -378,7 +378,7 @@ class TestElevateWindows:
         self, install_windll: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         install_windll(launch_ok=False)
-        monkeypatch.setattr(ctypes, "get_last_error", lambda: ERROR_CANCELLED)
+        monkeypatch.setattr(ctypes, "get_last_error", lambda: ERROR_CANCELLED, raising=False)
 
         result = elevate(_request())
 
@@ -389,7 +389,7 @@ class TestElevateWindows:
         self, install_windll: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         install_windll(launch_ok=False)
-        monkeypatch.setattr(ctypes, "get_last_error", lambda: 5)
+        monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
 
         result = elevate(_request())
 
