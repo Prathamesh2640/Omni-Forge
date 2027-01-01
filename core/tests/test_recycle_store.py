@@ -590,3 +590,74 @@ class TestManifestTrustBoundary:
 
         assert restore_batch(batch.batch_id) == 1
         assert (workspace / "f.txt").is_file()
+
+
+# ─── Crash and cancellation safety ────────────────────────────────────────────
+
+
+class TestInterruptedRecycle:
+    """Files already moved must stay restorable however the run ended."""
+
+    def test_a_crash_midway_leaves_moved_files_restorable(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        files = [_make_file(workspace, f"{n}.txt", n.encode()) for n in "abc"]
+        real_move = recycle_store.shutil.move
+
+        def crash_on_second(src: str, dst: str) -> object:
+            if src.endswith("b.txt"):
+                raise KeyboardInterrupt  # the process dies here
+            return real_move(src, dst)
+
+        monkeypatch.setattr(recycle_store.shutil, "move", crash_on_second)
+        with pytest.raises(KeyboardInterrupt):
+            recycle_paths(files)
+        monkeypatch.setattr(recycle_store.shutil, "move", real_move)
+
+        (batch,) = list_batches()
+        # Entries that never moved are not offered for restore.
+        assert [e.original_path.name for e in batch.entries] == ["a.txt"]
+        assert restore_batch(batch.batch_id) == 1
+        assert [f.read_bytes() for f in files] == [b"a", b"b", b"c"]
+        assert sorted(p.name for p in workspace.iterdir()) == ["a.txt", "b.txt", "c.txt"]
+        assert list_batches() == []
+
+    def test_nothing_moves_when_the_manifest_cannot_be_written(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        target = _make_file(workspace, "f.txt")
+
+        def disk_full(_batch: RecycleBatch) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(recycle_store, "_write_manifest", disk_full)
+        with pytest.raises(OSError, match="disk full"):
+            recycle_paths([target])
+
+        assert target.exists()
+
+    def test_a_failed_manifest_write_keeps_the_previous_one(
+        self, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        batch = recycle_paths([_make_file(workspace, "f.txt")])
+
+        def torn(*_a: object) -> None:
+            raise OSError("power cut")
+
+        monkeypatch.setattr(recycle_store.os, "replace", torn)
+        with pytest.raises(OSError, match="power cut"):
+            recycle_store._write_manifest(batch.model_copy(update={"entries": []}))
+
+        survivor = read_batch(batch.batch_id)
+        assert survivor is not None
+        assert survivor.entry_count == 1
+
+    def test_a_batch_being_filled_is_not_listed(self, workspace: Path) -> None:
+        """Restoring or deleting it mid-move would pull it from under the run."""
+        seen: list[int] = []
+        recycle_paths(
+            [_make_file(workspace, "f.txt")],
+            lambda _done, _total: seen.append(len(list_batches())),
+        )
+        assert seen == [0]
+        assert len(list_batches()) == 1
