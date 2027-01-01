@@ -114,7 +114,7 @@ class ImageSuiteLogic:
         the UI, so the execute handler can stay quiet about a deliberate
         user action (RFC 0003).
         """
-        if self._execution.request_cancel():
+        if await self._execution.cancel():
             logger.info("image_suite.cancel_requested")
             await event_bus.publish(EVENT_CANCELLED, None)
 

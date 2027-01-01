@@ -100,6 +100,9 @@ LOG_STRUCTURED_FIELDS: tuple[str, ...] = (
 # ─── Sandbox / Execution ───────────────────────────────────────────────────────
 DEFAULT_EXECUTION_TIMEOUT_SECONDS: int = 300
 WATCHDOG_STALL_SECONDS: int = 30
+# How long a cancelled run waits for a worker thread that only reads or converts.
+# Workers that move files are always waited for, so their undo record survives.
+WORKER_STOP_GRACE_SECONDS: float = 5.0
 # How long a progress drain waits on its queue before re-checking whether the
 # work has finished. Short enough to feel live, long enough not to spin.
 PROGRESS_QUEUE_POLL_SECONDS: float = 0.2
