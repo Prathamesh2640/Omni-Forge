@@ -723,3 +723,22 @@ def test_scan_skips_paths_outside_the_source_root(
 
     assert outsider not in result
     assert result == []
+
+
+def test_special_token_text_is_counted_as_plain_text(
+    logic: LLMPackagerLogic, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Source that mentions <|endoftext|> used to abort the whole run."""
+    import tiktoken
+
+    marker = "<|endoftext|>"
+    encoding = tiktoken.Encoding(
+        "bytes", pat_str=r"(?s).", mergeable_ranks={bytes([i]): i for i in range(256)},
+        special_tokens={marker: 256},
+    )
+    monkeypatch.setattr(
+        "modules.extractors.llm_packager.logic.vocabulary_is_available", lambda: True
+    )
+    monkeypatch.setattr(tiktoken, "get_encoding", lambda _name: encoding)
+
+    assert logic._count_tokens(marker, "any") == (len(marker), False)
