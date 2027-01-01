@@ -33,6 +33,7 @@ from modules.extractors.duplicate_finder.models import (
     DuplicateGroup,
     KeepStrategy,
     ResolveParams,
+    ResolveResult,
     ScanParams,
     ScanResult,
 )
@@ -677,3 +678,110 @@ class TestScanProgress:
         )
 
         assert len(result.groups) == 1
+
+
+# ─── Links ────────────────────────────────────────────────────────────────────
+
+
+class TestLinks:
+    """A link hashes like its target but is not a second copy of it."""
+
+    def _scan(self, logic: DuplicateFinderLogic, root: Path) -> ScanResult:
+        return logic.scan(ScanParams(source_dir=root, exclude_patterns=[]))
+
+    def test_a_symlink_is_not_a_duplicate_of_its_target(
+        self, logic: DuplicateFinderLogic, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "tree"
+        root.mkdir()
+        (root / "real.txt").write_bytes(b"only copy")
+        try:
+            (root / "link.txt").symlink_to(root / "real.txt")
+        except OSError:
+            pytest.skip("creating symlinks needs extra rights on this machine")
+
+        result = self._scan(logic, root)
+
+        assert result.groups == []
+        assert result.total_files_scanned == 1
+
+    def test_hard_links_are_one_file(
+        self, logic: DuplicateFinderLogic, tmp_path: Path
+    ) -> None:
+        root = tmp_path / "tree"
+        root.mkdir()
+        (root / "a.txt").write_bytes(b"shared")
+        os.link(root / "a.txt", root / "b.txt")
+        assert self._scan(logic, root).groups == []
+
+        (root / "c.txt").write_bytes(b"shared")
+        (group,) = self._scan(logic, root).groups
+        assert {f.path.name for f in group.files} == {"a.txt", "c.txt"}
+
+    @pytest.mark.skipif(os.name != "nt", reason="junctions are a Windows feature")
+    def test_a_junction_is_not_followed(
+        self, logic: DuplicateFinderLogic, tmp_path: Path
+    ) -> None:
+        import _winapi
+
+        root, outside = tmp_path / "tree", tmp_path / "outside"
+        root.mkdir()
+        outside.mkdir()
+        (root / "a.txt").write_bytes(b"same")
+        (outside / "a.txt").write_bytes(b"same")
+        _winapi.CreateJunction(str(outside), str(root / "junction"))
+
+        result = self._scan(logic, root)
+
+        assert result.groups == []
+        assert result.total_files_scanned == 1
+
+    def test_a_file_that_became_a_link_since_the_scan_is_left_alone(
+        self, logic: DuplicateFinderLogic, tmp_path: Path
+    ) -> None:
+        keep, other = tmp_path / "a.txt", tmp_path / "b.txt"
+        keep.write_bytes(b"same")
+        os.link(keep, other)
+        assert logic._is_identical(keep, other) is False
+
+
+async def test_a_cancelled_resolve_reports_what_it_recycled(
+    logic: DuplicateFinderLogic, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from modules.extractors.duplicate_finder.constants import EVENT_DONE
+
+    root = tmp_path / "tree"
+    root.mkdir()
+    for index in range(50):
+        (root / f"{index:02d}.txt").write_bytes(b"same")
+    groups = logic.scan(ScanParams(source_dir=root, exclude_patterns=[])).groups
+    real_move = recycle_store.shutil.move
+
+    def slow_move(src: str, dst: str) -> object:
+        time.sleep(0.02)
+        return real_move(src, dst)
+
+    monkeypatch.setattr(recycle_store.shutil, "move", slow_move)
+    results: list[ResolveResult] = []
+
+    async def on_done(payload: ResolveResult) -> None:
+        results.append(payload)
+
+    event_bus.subscribe(EVENT_DONE, on_done)
+    try:
+        running = asyncio.create_task(
+            logic._on_execute(ResolveParams(groups=groups, strategy=KeepStrategy.NEWEST))
+        )
+        while len(list(root.iterdir())) == 50:
+            await asyncio.sleep(0.01)
+        await logic._on_cancel(None)
+        await running
+    finally:
+        event_bus.unsubscribe(EVENT_DONE, on_done)
+
+    (result,) = results
+    remaining = len(list(root.iterdir()))
+    assert 0 < result.files_deleted < 49
+    assert remaining == 50 - result.files_deleted
+    assert recycle_store.restore_batch(result.recycle_batch_id) == result.files_deleted
+    assert len(list(root.iterdir())) == 50
